@@ -1,0 +1,10 @@
+{
+  "name": "dapitan-dine-frontend",
+  "version": "1.0.0",
+  "description": "DAPITAN DINE complete multi-role web frontend integrated with the PostgreSQL Express API",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "test": "node --test tests/frontend.integration.test.mjs"
+  }
+}
