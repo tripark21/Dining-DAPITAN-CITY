@@ -4,6 +4,7 @@ import {
   formatCurrency,
   formatDateTime,
   formatTimeShort,
+  getTodayOperatingSummary,
   toManilaIso,
 } from '../core/format.js';
 import { icons } from '../core/icons.js';
@@ -13,9 +14,15 @@ import { reservationService } from '../services/reservationService.js';
 import { restaurantService } from '../services/restaurantService.js';
 import { reviewService } from '../services/reviewService.js';
 import { tableService } from '../services/tableService.js';
-import { emptyState, errorState, loadingState, ratingBadge, statusBadge } from '../components/badges.js';
-import { openCartDrawer } from '../components/cartDrawer.js';
-import { closeModal, confirmDialog, openModal } from '../components/modal.js';
+import {
+  emptyState,
+  errorState,
+  loadingState,
+  ratingBadge,
+  statusBadge,
+} from '../components/badges.js';
+import { confirmAndAddCartItem, openCartDrawer } from '../components/cartDrawer.js';
+import { closeModal, openModal } from '../components/modal.js';
 import { renderPublicShell } from '../components/navbar.js';
 import { hydrateSecureImages, secureImageTag } from '../components/secureMedia.js';
 import { showToast } from '../components/toast.js';
@@ -24,7 +31,7 @@ export function renderRestaurantDetailPage(root, restaurantId) {
   renderPublicShell(
     root,
     '#/restaurants',
-    `<div id="rest-detail-root">${loadingState('Loading restaurant…')}</div>`,
+    `<div id="rest-detail-root">${loadingState('Loading restaurant details and menu…')}</div>`,
     async (el) => {
       const container = el.querySelector('#rest-detail-root');
 
@@ -40,16 +47,18 @@ export function renderRestaurantDetailPage(root, restaurantId) {
         const images = detail.images || [];
         const cover = images.find((i) => i.image_type === 'COVER') || images[0];
         const operatingHours = detail.operating_hours || [];
+        const todayHours = getTodayOperatingSummary(operatingHours);
         const closures = detail.upcoming_closures || [];
         const categories = catData.categories || [];
         const allItems = itemsData.items || [];
         const restaurantReviews = reviewsData.reviews || [];
+        const catMap = new Map(categories.map((c) => [c.category_id, c.category_name]));
 
         let activeTab = 'menu';
         let selectedCategory = 'ALL';
         let menuSearch = '';
 
-        // Reservation local state
+        // Guided reservation state
         let selectedTableId = null;
         let lastCheckedTables = null;
         let lastCheckedWindow = null;
@@ -60,54 +69,100 @@ export function renderRestaurantDetailPage(root, restaurantId) {
             store.state.cart.mode === 'DINE_IN' &&
             store.state.cart.reservationId;
 
-          container.innerHTML = `
-            <div class="mb-3">
-              <a href="#/restaurants" class="text-sm font-semibold">← Back to All Restaurants</a>
-            </div>
+          const addressText = [
+            restaurant.address_line,
+            restaurant.barangay,
+            restaurant.city,
+            restaurant.province,
+          ]
+            .filter(Boolean)
+            .join(', ');
 
-            <section class="restaurant-hero">
+          container.innerHTML = `
+            <nav aria-label="Breadcrumb" class="mb-4">
+              <ol class="breadcrumbs">
+                <li><a href="#/">Home</a></li>
+                <li><a href="#/restaurants">Restaurants</a></li>
+                <li aria-current="page">${escapeHtml(restaurant.restaurant_name)}</li>
+              </ol>
+            </nav>
+
+            <section class="restaurant-hero" aria-label="Restaurant overview">
               <div class="restaurant-hero-info">
                 <div class="flex items-center gap-2 flex-wrap">
-                  <span class="badge" style="background:rgba(255,255,255,0.18);color:#fff;">Approved Partner</span>
-                  ${ratingBadge(restaurant.average_rating, restaurant.review_count)}
+                  <span class="badge" style="background:rgba(255,255,255,0.16);border-color:rgba(255,255,255,0.24);color:#fff;">
+                    Approved Partner
+                  </span>
+                  ${ratingBadge(restaurant.average_rating, restaurant.review_count, { onDark: true })}
+                  ${
+                    todayHours
+                      ? `<span class="badge" style="background:${todayHours.isClosed ? 'rgba(176,37,28,0.45)' : 'rgba(20,108,70,0.45)'};border-color:rgba(255,255,255,0.25);color:#fff;">
+                          ${escapeHtml(todayHours.label)}
+                        </span>`
+                      : ''
+                  }
                 </div>
+
                 <h1>${escapeHtml(restaurant.restaurant_name)}</h1>
-                <p style="color:rgba(255,255,255,0.88);">${escapeHtml(restaurant.description || '')}</p>
-                <div class="text-sm" style="color:rgba(255,255,255,0.82);">
-                  ${escapeHtml([restaurant.address_line, restaurant.barangay, restaurant.city, restaurant.province].filter(Boolean).join(', '))}
-                  ${restaurant.contact_number ? ` · ${escapeHtml(restaurant.contact_number)}` : ''}
+                ${
+                  restaurant.description
+                    ? `<p style="color:rgba(255,255,255,0.88);max-width:56ch;">${escapeHtml(restaurant.description)}</p>`
+                    : ''
+                }
+
+                <div class="restaurant-hero-meta">
+                  <span>${icons.pin} ${escapeHtml(addressText)}</span>
+                  ${restaurant.contact_number ? `<span>${icons.phone} ${escapeHtml(restaurant.contact_number)}</span>` : ''}
+                  ${restaurant.email ? `<span>${icons.mail} ${escapeHtml(restaurant.email)}</span>` : ''}
                 </div>
+
                 <div class="flex gap-2 flex-wrap mt-2">
-                  <button type="button" class="btn btn-accent" data-switch-tab="reserve">${icons.calendar} Reserve a Table (Dine-In)</button>
-                  <button type="button" class="btn btn-secondary" data-switch-tab="menu">${icons.utensils} Order Menu (Takeout / Pre-Order)</button>
+                  <button type="button" class="btn btn-accent" data-switch-tab="reserve">
+                    ${icons.calendar}<span>Reserve a Table (Dine-In)</span>
+                  </button>
+                  <button type="button" class="btn btn-secondary" data-switch-tab="menu">
+                    ${icons.utensils}<span>Order Food Menu</span>
+                  </button>
                 </div>
               </div>
+
               <div class="restaurant-hero-media">
                 ${
                   cover?.url
                     ? secureImageTag(cover.url, restaurant.restaurant_name)
-                    : `<div class="card-media-placeholder" style="height:100%;color:rgba(255,255,255,0.7);">${icons.store}<span>${escapeHtml(restaurant.restaurant_name)}</span></div>`
+                    : `<div class="card-media-placeholder" style="height:100%;color:rgba(255,255,255,0.72);">${icons.store}<span>${escapeHtml(restaurant.restaurant_name)}</span></div>`
                 }
               </div>
             </section>
 
             ${
               isDineInCart
-                ? `<div class="alert alert-success mb-4 flex justify-between items-center flex-wrap gap-2">
-                    <span><strong>Dine-In Pre-Order Mode Active:</strong> Items added to your cart will be linked to your reservation.</span>
-                    <button type="button" class="btn btn-primary btn-sm" data-open-cart-inline>Review & Submit Pre-Order</button>
+                ? `<div class="alert alert-success mb-5 flex justify-between items-center flex-wrap gap-3">
+                    <div class="flex items-center gap-2">
+                      <span class="alert-icon">${icons.checkCircle}</span>
+                      <span><strong>Dine-In Pre-Order Active:</strong> Items added to your cart are linked to your table reservation.</span>
+                    </div>
+                    <button type="button" class="btn btn-primary btn-sm" data-open-cart-inline>Review &amp; Checkout Pre-Order</button>
                   </div>`
                 : ''
             }
 
-            <div class="tabs mb-5">
-              <button type="button" class="tab-btn ${activeTab === 'menu' ? 'active' : ''}" data-switch-tab="menu">Menu (${allItems.length})</button>
-              <button type="button" class="tab-btn ${activeTab === 'reserve' ? 'active' : ''}" data-switch-tab="reserve">Dine-In Reservation</button>
-              <button type="button" class="tab-btn ${activeTab === 'reviews' ? 'active' : ''}" data-switch-tab="reviews">Restaurant Reviews (${restaurantReviews.length})</button>
-              <button type="button" class="tab-btn ${activeTab === 'info' ? 'active' : ''}" data-switch-tab="info">Hours, Payment & Gallery</button>
+            <div class="tabs mb-6" role="tablist" aria-label="Restaurant sections">
+              <button type="button" role="tab" aria-selected="${activeTab === 'menu'}" class="tab-btn ${activeTab === 'menu' ? 'active' : ''}" data-switch-tab="menu">
+                ${icons.utensils}<span>Menu</span><span class="tab-count">${allItems.length}</span>
+              </button>
+              <button type="button" role="tab" aria-selected="${activeTab === 'reserve'}" class="tab-btn ${activeTab === 'reserve' ? 'active' : ''}" data-switch-tab="reserve">
+                ${icons.calendar}<span>Dine-In Reservation</span>
+              </button>
+              <button type="button" role="tab" aria-selected="${activeTab === 'reviews'}" class="tab-btn ${activeTab === 'reviews' ? 'active' : ''}" data-switch-tab="reviews">
+                ${icons.star}<span>Reviews</span><span class="tab-count">${restaurantReviews.length}</span>
+              </button>
+              <button type="button" role="tab" aria-selected="${activeTab === 'info'}" class="tab-btn ${activeTab === 'info' ? 'active' : ''}" data-switch-tab="info">
+                ${icons.clock}<span>Hours, Payments &amp; Gallery</span>
+              </button>
             </div>
 
-            <div id="rest-tab-body"></div>
+            <div id="rest-tab-body" role="tabpanel"></div>
           `;
 
           hydrateSecureImages(container);
@@ -126,6 +181,9 @@ export function renderRestaurantDetailPage(root, restaurantId) {
           else renderInfoTab(tabBody);
         }
 
+        // ------------------------------------------------------------------
+        // Menu Tab
+        // ------------------------------------------------------------------
         function renderMenuTab(tabBody) {
           const filtered = allItems.filter((item) => {
             const catMatch = selectedCategory === 'ALL' || item.category_id === selectedCategory;
@@ -137,49 +195,74 @@ export function renderRestaurantDetailPage(root, restaurantId) {
           });
 
           tabBody.innerHTML = `
-            <div class="flex justify-between items-center flex-wrap gap-3 mb-4">
-              <div class="flex gap-2 flex-wrap">
-                <button type="button" class="btn btn-sm ${selectedCategory === 'ALL' ? 'btn-primary' : 'btn-secondary'}" data-cat="ALL">All Items</button>
+            <div class="filter-bar">
+              <div class="filter-pills" role="group" aria-label="Menu categories">
+                <button type="button" class="filter-pill ${selectedCategory === 'ALL' ? 'active' : ''}" data-cat="ALL">All Items (${allItems.length})</button>
                 ${categories
                   .map(
                     (c) =>
-                      `<button type="button" class="btn btn-sm ${selectedCategory === c.category_id ? 'btn-primary' : 'btn-secondary'}" data-cat="${escapeHtml(c.category_id)}">${escapeHtml(c.category_name)}</button>`
+                      `<button type="button" class="filter-pill ${selectedCategory === c.category_id ? 'active' : ''}" data-cat="${escapeHtml(c.category_id)}">${escapeHtml(c.category_name)}</button>`
                   )
                   .join('')}
               </div>
-              <input type="search" class="input" id="menu-search" style="max-width:260px;" placeholder="Filter dishes…" value="${escapeHtml(menuSearch)}" />
+
+              <div class="input-group has-prefix" style="width:min(280px,100%);">
+                <span class="input-prefix-icon">${icons.search}</span>
+                <label for="menu-search" class="sr-only">Filter menu dishes</label>
+                <input type="search" class="input" id="menu-search" placeholder="Search dishes…" value="${escapeHtml(menuSearch)}" />
+              </div>
             </div>
 
             ${
               filtered.length === 0
-                ? emptyState('No menu items found', 'Try selecting another category or clearing your search.')
+                ? emptyState(
+                    'No dishes match your filter',
+                    'Try choosing another menu category or clearing your search query.',
+                    '',
+                    icons.utensils
+                  )
                 : `<div class="entity-grid">
                     ${filtered
                       .map(
                         (item) => `
-                      <article class="restaurant-card" data-open-food="${escapeHtml(item.menu_item_id)}" tabindex="0" role="button">
+                      <article class="food-card">
                         <div class="card-media">
                           ${
                             item.images?.[0]?.url
                               ? secureImageTag(item.images[0].url, item.item_name)
                               : `<div class="card-media-placeholder">${icons.utensils}<span>${escapeHtml(item.item_name)}</span></div>`
                           }
-                        </div>
-                        <div class="card-body flex-col gap-2" style="flex:1;">
-                          <div class="flex justify-between items-center gap-2">
-                            <h3 class="card-title">${escapeHtml(item.item_name)}</h3>
-                            <strong class="text-primary">${formatCurrency(item.price)}</strong>
-                          </div>
-                          <p class="text-sm text-secondary" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">
-                            ${escapeHtml(item.description || 'Prepared fresh to order.')}
-                          </p>
-                          <div class="flex justify-between items-center mt-auto" style="padding-top:0.5rem;">
-                            ${ratingBadge(item.average_rating, item.review_count)}
+                          <div class="card-media-overlay">
                             ${
-                              item.is_available
-                                ? `<span class="badge badge-success">Available</span>`
-                                : `<span class="badge badge-danger">Unavailable</span>`
+                              item.category_id && catMap.get(item.category_id)
+                                ? `<span class="badge badge-neutral" style="background:rgba(255,255,255,0.92);">${escapeHtml(catMap.get(item.category_id))}</span>`
+                                : '<span></span>'
                             }
+                            ${statusBadge(item.is_available ? 'AVAILABLE' : 'UNAVAILABLE')}
+                          </div>
+                        </div>
+
+                        <div class="card-body flex-col gap-2 flex-1">
+                          <div class="flex justify-between items-start gap-2">
+                            <h3 class="card-title">${escapeHtml(item.item_name)}</h3>
+                            <span class="food-card-price">${formatCurrency(item.price)}</span>
+                          </div>
+                          ${
+                            item.description
+                              ? `<p class="text-sm text-secondary line-clamp-2">${escapeHtml(item.description)}</p>`
+                              : ''
+                          }
+                          <div class="flex items-center justify-between gap-2 mt-auto" style="padding-top:0.75rem;border-top:1px solid var(--color-border);">
+                            ${ratingBadge(item.average_rating, item.review_count)}
+                            <div class="flex items-center gap-2">
+                              <button type="button" class="btn btn-ghost btn-sm" data-open-food="${escapeHtml(item.menu_item_id)}">Details</button>
+                              <button
+                                type="button"
+                                class="btn btn-primary btn-sm"
+                                data-quick-add="${escapeHtml(item.menu_item_id)}"
+                                ${!item.is_available ? 'disabled' : ''}
+                              >${icons.plus}<span>${item.is_available ? 'Add' : 'Sold Out'}</span></button>
+                            </div>
                           </div>
                         </div>
                       </article>
@@ -200,27 +283,40 @@ export function renderRestaurantDetailPage(root, restaurantId) {
           tabBody.querySelector('#menu-search')?.addEventListener('input', (e) => {
             menuSearch = e.target.value;
             renderMenuTab(tabBody);
+            const inp = tabBody.querySelector('#menu-search');
+            if (inp) {
+              inp.focus();
+              inp.setSelectionRange(inp.value.length, inp.value.length);
+            }
           });
-          tabBody.querySelectorAll('[data-open-food]').forEach((card) => {
-            const open = () => {
-              const item = allItems.find((i) => i.menu_item_id === card.dataset.openFood);
+          tabBody.querySelectorAll('[data-open-food]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const item = allItems.find((i) => i.menu_item_id === btn.dataset.openFood);
               if (item) openFoodDetailModal(item);
-            };
-            card.addEventListener('click', open);
-            card.addEventListener('keydown', (e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                open();
-              }
+            });
+          });
+          tabBody.querySelectorAll('[data-quick-add]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const item = allItems.find((i) => i.menu_item_id === btn.dataset.quickAdd);
+              if (!item || !item.is_available) return;
+              confirmAndAddCartItem({
+                restaurantId,
+                restaurantName: restaurant.restaurant_name,
+                item,
+                quantity: 1,
+              });
             });
           });
         }
 
+        // ------------------------------------------------------------------
+        // Food Item Detail Modal (real fields only — never invented)
+        // ------------------------------------------------------------------
         async function openFoodDetailModal(item) {
           const dialog = openModal({
             title: item.item_name,
             size: 'lg',
-            bodyHtml: loadingState('Loading dish details & food reviews…'),
+            bodyHtml: loadingState('Loading dish information and verified food reviews…'),
           });
 
           try {
@@ -237,38 +333,42 @@ export function renderRestaurantDetailPage(root, restaurantId) {
                   }
                 </div>
 
-                <div class="flex justify-between items-center flex-wrap gap-2">
+                <div class="flex justify-between items-start flex-wrap gap-3">
                   <div>
-                    <h2 style="font-size:1.45rem;">${escapeHtml(item.item_name)}</h2>
-                    <div class="flex items-center gap-2 mt-1">
+                    <h2 class="editorial-heading" style="font-size:1.5rem;">${escapeHtml(item.item_name)}</h2>
+                    <div class="flex items-center gap-2 mt-2 flex-wrap">
                       ${ratingBadge(revData.average_rating, foodReviews.length)}
-                      ${item.is_available ? `<span class="badge badge-success">Available</span>` : `<span class="badge badge-danger">Currently Unavailable</span>`}
+                      ${statusBadge(item.is_available ? 'AVAILABLE' : 'UNAVAILABLE')}
                     </div>
                   </div>
-                  <div style="font-size:1.45rem;font-weight:700;color:var(--color-primary);">${formatCurrency(item.price)}</div>
+                  <div class="food-card-price" style="font-size:1.5rem;">${formatCurrency(item.price)}</div>
                 </div>
 
-                <p class="text-sm text-secondary">${escapeHtml(item.description || 'No description provided.')}</p>
+                ${
+                  item.description
+                    ? `<p class="text-sm text-secondary">${escapeHtml(item.description)}</p>`
+                    : ''
+                }
                 ${
                   item.ingredients
-                    ? `<div class="card"><div class="card-body" style="padding:0.85rem;"><strong class="text-xs text-muted" style="text-transform:uppercase;">Ingredients</strong><p class="text-sm mt-1">${escapeHtml(item.ingredients)}</p></div></div>`
+                    ? `<div class="card card-muted"><div class="card-body" style="padding:0.9rem;"><strong class="text-xs text-muted" style="text-transform:uppercase;letter-spacing:0.04em;">Listed Ingredients</strong><p class="text-sm mt-1">${escapeHtml(item.ingredients)}</p></div></div>`
                     : ''
                 }
 
-                <div class="card" style="background:var(--color-surface-muted);">
-                  <div class="card-body flex justify-between items-center flex-wrap gap-3">
-                    <div class="flex items-center gap-2">
-                      <label class="form-label" for="food-qty">Quantity:</label>
-                      <input id="food-qty" type="number" min="1" max="50" value="1" class="input" style="width:90px;" ${!item.is_available ? 'disabled' : ''} />
+                <div class="card card-muted">
+                  <div class="card-body flex justify-between items-center flex-wrap gap-3" style="padding:1rem;">
+                    <div class="flex items-center gap-3">
+                      <label class="form-label" for="food-qty">Quantity</label>
+                      <input id="food-qty" type="number" min="1" max="50" value="1" class="input tabular-nums" style="width:88px;" ${!item.is_available ? 'disabled' : ''} />
                     </div>
                     <button type="button" class="btn btn-primary" id="add-food-cart-btn" ${!item.is_available ? 'disabled' : ''}>
-                      ${icons.bag} ${item.is_available ? 'Add to Cart' : 'Unavailable'}
+                      ${icons.bag}<span>${item.is_available ? 'Add to Cart' : 'Currently Unavailable'}</span>
                     </button>
                   </div>
                 </div>
 
                 <div>
-                  <h4 class="card-title mb-2">Food Item Reviews (Separate from Restaurant Rating)</h4>
+                  <h3 class="card-title mb-2">Verified Food Reviews</h3>
                   ${
                     foodReviews.length === 0
                       ? `<p class="text-sm text-muted">No verified food reviews for this dish yet.</p>`
@@ -276,9 +376,9 @@ export function renderRestaurantDetailPage(root, restaurantId) {
                           ${foodReviews
                             .map(
                               (rv) => `
-                            <div class="card">
+                            <div class="card card-muted">
                               <div class="card-body" style="padding:0.85rem;">
-                                <div class="flex justify-between items-center">
+                                <div class="flex justify-between items-center gap-2">
                                   <strong class="text-sm">${escapeHtml(rv.customer_name)}</strong>
                                   <span class="rating-pill"><span class="star-gold">${icons.star}</span> ${rv.rating}/5</span>
                                 </div>
@@ -299,36 +399,22 @@ export function renderRestaurantDetailPage(root, restaurantId) {
 
             dialog.querySelector('#add-food-cart-btn')?.addEventListener('click', async () => {
               const qty = Math.max(1, Number.parseInt(dialog.querySelector('#food-qty').value, 10) || 1);
-              const res = store.addToCart({
+              const added = await confirmAndAddCartItem({
                 restaurantId,
                 restaurantName: restaurant.restaurant_name,
                 item,
                 quantity: qty,
               });
-              if (res.conflict) {
-                const ok = await confirmDialog({
-                  title: 'Switch Restaurant Cart?',
-                  message: `Your cart currently contains items from "${res.currentRestaurantName}". Clear it and add items from "${restaurant.restaurant_name}" instead?`,
-                  confirmLabel: 'Replace Cart',
-                  danger: true,
-                });
-                if (!ok) return;
-                store.clearCart();
-                store.addToCart({
-                  restaurantId,
-                  restaurantName: restaurant.restaurant_name,
-                  item,
-                  quantity: qty,
-                });
-              }
-              showToast(`Added ${qty} × ${item.item_name} to your cart.`, 'success');
-              closeModal();
+              if (added) closeModal();
             });
           } catch (err) {
             dialog.querySelector('.modal-body').innerHTML = errorState(err.message);
           }
         }
 
+        // ------------------------------------------------------------------
+        // Guided Reservation Interface (Manual Table Selection — No Floor Plan)
+        // ------------------------------------------------------------------
         function renderReservationTab(tabBody) {
           const policies = store.state.policies?.reservation || {
             min_duration_minutes: 30,
@@ -340,67 +426,102 @@ export function renderRestaurantDetailPage(root, restaurantId) {
           const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
           const defaultDate = tomorrow.toISOString().slice(0, 10);
 
+          const stepNum = selectedTableId ? 3 : lastCheckedTables ? 2 : 1;
+
           tabBody.innerHTML = `
+            <div class="card mb-5">
+              <div class="card-body" style="padding:0.75rem 1.25rem;">
+                <nav aria-label="Reservation progress">
+                  <ol class="progress-stepper">
+                    <li class="progress-step ${stepNum > 1 ? 'is-done' : 'is-current'}" ${stepNum === 1 ? 'aria-current="step"' : ''}>
+                      <span class="progress-dot">${stepNum > 1 ? icons.check : '1'}</span>
+                      <span class="progress-label">Date, Time &amp; Guests</span>
+                    </li>
+                    <li class="progress-step ${stepNum > 2 ? 'is-done' : stepNum === 2 ? 'is-current' : ''}" ${stepNum === 2 ? 'aria-current="step"' : ''}>
+                      <span class="progress-dot">${stepNum > 2 ? icons.check : '2'}</span>
+                      <span class="progress-label">Select Table</span>
+                    </li>
+                    <li class="progress-step ${stepNum === 3 ? 'is-current' : ''}" ${stepNum === 3 ? 'aria-current="step"' : ''}>
+                      <span class="progress-dot">3</span>
+                      <span class="progress-label">Review &amp; Submit</span>
+                    </li>
+                  </ol>
+                </nav>
+              </div>
+            </div>
+
             <div class="two-col-layout">
-              <div class="card">
+              <div class="flex-col gap-5">
+                <section class="card">
+                  <div class="card-header">
+                    <div>
+                      <h2 class="card-title">Step 1: Dine-In Schedule &amp; Party Size</h2>
+                      <p class="card-subtitle">Check real-time table availability. Tables are never auto-assigned.</p>
+                    </div>
+                  </div>
+                  <div class="card-body">
+                    ${
+                      !store.state.user
+                        ? `<div class="alert alert-info mb-4"><span class="alert-icon">${icons.info}</span><div>You can preview live available tables right now. Sign in as a verified customer when you are ready to submit your booking.</div></div>`
+                        : !store.isVerifiedCustomer() && store.state.user.role === 'CUSTOMER'
+                        ? `<div class="alert alert-warning mb-4"><span class="alert-icon">${icons.shield}</span><div>Your identity verification must be <strong>APPROVED</strong> before submitting a booking. <a href="#/customer/verification" class="font-semibold">Manage Verification →</a></div></div>`
+                        : ''
+                    }
+
+                    <form id="avail-form" class="flex-col gap-4">
+                      <div class="form-grid">
+                        <div class="form-group">
+                          <label class="form-label" for="res-guests">Number of Guests <span class="req">*</span></label>
+                          <input id="res-guests" type="number" min="1" max="50" value="${lastCheckedWindow?.guestCount || 2}" class="input tabular-nums" required />
+                        </div>
+                        <div class="form-group">
+                          <label class="form-label" for="res-date">Reservation Date <span class="req">*</span></label>
+                          <input id="res-date" type="date" value="${lastCheckedWindow?.date || defaultDate}" class="input" required />
+                        </div>
+                      </div>
+
+                      <div class="form-grid">
+                        <div class="form-group">
+                          <label class="form-label" for="res-time">Start Time (Asia/Manila) <span class="req">*</span></label>
+                          <input id="res-time" type="time" value="${lastCheckedWindow?.time || '12:00'}" class="input" required />
+                        </div>
+                        <div class="form-group">
+                          <label class="form-label" for="res-duration">Dining Duration <span class="req">*</span></label>
+                          <select id="res-duration" class="select">
+                            ${[60, 90, 120, 150, 180]
+                              .filter(
+                                (m) =>
+                                  m >= policies.min_duration_minutes &&
+                                  m <= policies.max_duration_minutes
+                              )
+                              .map(
+                                (m) =>
+                                  `<option value="${m}" ${(lastCheckedWindow?.duration || 120) === m ? 'selected' : ''}>${m} minutes (${(m / 60).toFixed(1).replace('.0', '')} hr)</option>`
+                              )
+                              .join('')}
+                          </select>
+                        </div>
+                      </div>
+
+                      <button type="submit" class="btn btn-primary" id="check-avail-btn">${icons.search}<span>Check Available Tables</span></button>
+                    </form>
+                  </div>
+                </section>
+
+                <div id="avail-results"></div>
+              </div>
+
+              <section class="card sticky-panel">
                 <div class="card-header">
-                  <h3 class="card-title">Step 1: Check Live Table Availability</h3>
+                  <div>
+                    <h2 class="card-title">Step 3: Reservation Summary</h2>
+                    <p class="card-subtitle">Review your selected table before submitting.</p>
+                  </div>
                 </div>
-                <div class="card-body">
-                  ${
-                    !store.state.user
-                      ? `<div class="alert alert-info mb-4">Sign in as a verified Customer to submit a reservation. You can still preview table availability below.</div>`
-                      : !store.isVerifiedCustomer() && store.state.user.role === 'CUSTOMER'
-                      ? `<div class="alert alert-warning mb-4">Your identity verification must be <strong>APPROVED</strong> before you can submit a reservation. <a href="#/customer/verification" class="font-semibold">Go to Verification →</a></div>`
-                      : ''
-                  }
-
-                  <form id="avail-form" class="flex-col gap-4">
-                    <div class="form-grid">
-                      <div class="form-group">
-                        <label class="form-label" for="res-guests">Number of Guests <span class="req">*</span></label>
-                        <input id="res-guests" type="number" min="1" max="50" value="${lastCheckedWindow?.guestCount || 2}" class="input" required />
-                      </div>
-                      <div class="form-group">
-                        <label class="form-label" for="res-date">Reservation Date <span class="req">*</span></label>
-                        <input id="res-date" type="date" value="${lastCheckedWindow?.date || defaultDate}" class="input" required />
-                      </div>
-                    </div>
-                    <div class="form-grid">
-                      <div class="form-group">
-                        <label class="form-label" for="res-time">Start Time (Asia/Manila) <span class="req">*</span></label>
-                        <input id="res-time" type="time" value="${lastCheckedWindow?.time || '12:00'}" class="input" required />
-                      </div>
-                      <div class="form-group">
-                        <label class="form-label" for="res-duration">Duration (Minutes) <span class="req">*</span></label>
-                        <select id="res-duration" class="select">
-                          ${[60, 90, 120, 150, 180]
-                            .filter(
-                              (m) =>
-                                m >= policies.min_duration_minutes &&
-                                m <= policies.max_duration_minutes
-                            )
-                            .map(
-                              (m) =>
-                                `<option value="${m}" ${(lastCheckedWindow?.duration || 120) === m ? 'selected' : ''}>${m} minutes (${(m / 60).toFixed(1).replace('.0', '')} hr)</option>`
-                            )
-                            .join('')}
-                        </select>
-                      </div>
-                    </div>
-                    <button type="submit" class="btn btn-primary" id="check-avail-btn">Check Available Tables</button>
-                  </form>
-
-                  <div id="avail-results" class="mt-5"></div>
-                </div>
-              </div>
-
-              <div class="card">
-                <div class="card-header"><h3 class="card-title">Step 2: Confirm Table & Submit</h3></div>
                 <div class="card-body" id="res-confirm-panel">
-                  <p class="text-sm text-muted">Check availability and select your preferred table from the list on the left to review its photo, details, and submit your reservation.</p>
+                  <p class="text-sm text-muted">Check table availability and choose your preferred table card on the left to inspect its details and confirm your reservation.</p>
                 </div>
-              </div>
+              </section>
             </div>
           `;
 
@@ -411,8 +532,8 @@ export function renderRestaurantDetailPage(root, restaurantId) {
             if (!lastCheckedTables) return;
 
             if (lastCheckedTables.closure_blocked) {
-              resultsEl.innerHTML = `<div class="alert alert-danger">This restaurant has a scheduled closure during the selected date and time. Please choose another time slot.</div>`;
-              confirmEl.innerHTML = `<p class="text-sm text-muted">No tables selectable during a restaurant closure.</p>`;
+              resultsEl.innerHTML = `<div class="alert alert-danger" role="alert"><span class="alert-icon">${icons.alert}</span><div><strong>Scheduled Closure:</strong> This restaurant is closed during the selected date and time. Please pick another slot.</div></div>`;
+              confirmEl.innerHTML = `<p class="text-sm text-muted">No tables are available during a scheduled closure.</p>`;
               return;
             }
 
@@ -422,68 +543,85 @@ export function renderRestaurantDetailPage(root, restaurantId) {
             const exactMatches = available.filter((t) => t.capacity === guestCount);
             const largerMatches = available.filter((t) => t.capacity > guestCount);
 
-            // Mandatory rule: display exact-capacity matches first; show larger-capacity alternatives ONLY when exact-capacity tables are unavailable
+            // Preserve mandatory exact-capacity-first business rule
             const displayList = exactMatches.length > 0 ? exactMatches : largerMatches;
             const matchHeading =
               exactMatches.length > 0
-                ? `Exact-Capacity Available Tables for ${guestCount} Guest(s)`
+                ? `Step 2: Choose an Exact-Capacity Table (${guestCount} Guest${guestCount === 1 ? '' : 's'})`
                 : largerMatches.length > 0
-                ? `No exact ${guestCount}-seat table available — Showing Suitable Larger Tables`
+                ? `Step 2: Choose a Suitable Larger Table (No exact ${guestCount}-seat table open)`
                 : `No Available Tables Found`;
 
             if (displayList.length === 0) {
-              resultsEl.innerHTML = emptyState(
+              resultsEl.innerHTML = `<div class="card">${emptyState(
                 'No available tables for this time slot',
-                'All tables meeting your guest count are currently booked or inactive. Try another time or date.'
-              );
-              confirmEl.innerHTML = `<p class="text-sm text-muted">Select another time slot to continue.</p>`;
+                'All active tables fitting your guest count are already reserved during this window. Try a different time, duration, or date.',
+                '',
+                icons.table
+              )}</div>`;
+              confirmEl.innerHTML = `<p class="text-sm text-muted">Choose another schedule on the left to check available tables.</p>`;
               return;
             }
 
             resultsEl.innerHTML = `
-              <h4 class="card-title mb-3">${escapeHtml(matchHeading)}</h4>
-              <div class="flex-col gap-3">
-                ${displayList
-                  .map(
-                    (t) => `
-                  <div class="table-choice-card selectable ${selectedTableId === t.table_id ? 'selected' : ''}" data-pick-table="${escapeHtml(t.table_id)}" tabindex="0" role="button">
-                    <div class="flex justify-between items-center gap-2">
-                      <div>
-                        <strong>Table ${escapeHtml(t.table_code)}</strong>
-                        ${t.table_type ? `<span class="badge badge-neutral" style="margin-left:0.4rem;">${escapeHtml(t.table_type)}</span>` : ''}
-                      </div>
-                      <span class="badge badge-success">Seats ${t.capacity} · Available</span>
-                    </div>
-                    <p class="text-sm text-secondary">${escapeHtml(t.description || 'Standard dining table.')}</p>
-                    ${
-                      t.images?.length > 0
-                        ? `<div class="text-xs text-primary font-semibold">Click to view ${t.images.length} table photo(s) & select</div>`
-                        : `<div class="text-xs text-primary font-semibold">Click to select this table</div>`
-                    }
+              <section class="card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="card-title">${escapeHtml(matchHeading)}</h2>
+                    <p class="card-subtitle">${displayList.length} available table${displayList.length === 1 ? '' : 's'} — click one to select.</p>
                   </div>
-                `
-                  )
-                  .join('')}
-              </div>
+                </div>
+                <div class="card-body flex-col gap-3">
+                  ${displayList
+                    .map(
+                      (t) => `
+                    <button
+                      type="button"
+                      class="table-choice-card selectable ${selectedTableId === t.table_id ? 'selected' : ''}"
+                      data-pick-table="${escapeHtml(t.table_id)}"
+                      aria-pressed="${selectedTableId === t.table_id}"
+                      style="text-align:left;padding:0;width:100%;"
+                    >
+                      <div class="table-choice-thumb">
+                        ${
+                          t.images?.[0]?.url
+                            ? secureImageTag(t.images[0].url, `Table ${t.table_code}`)
+                            : icons.table
+                        }
+                      </div>
+                      <div class="table-choice-body">
+                        <div class="flex justify-between items-center gap-2 flex-wrap">
+                          <div class="flex items-center gap-2">
+                            <strong class="text-base">Table ${escapeHtml(t.table_code)}</strong>
+                            ${t.table_type ? `<span class="badge badge-neutral">${escapeHtml(t.table_type)}</span>` : ''}
+                          </div>
+                          <span class="badge badge-success">Seats ${t.capacity} · Available</span>
+                        </div>
+                        <p class="text-sm text-secondary">${escapeHtml(t.description || 'Standard dining table.')}</p>
+                        <span class="text-xs font-semibold text-primary mt-1">
+                          ${selectedTableId === t.table_id ? '✓ Selected for reservation' : 'Select this table →'}
+                        </span>
+                      </div>
+                    </button>
+                  `
+                    )
+                    .join('')}
+                </div>
+              </section>
             `;
 
+            hydrateSecureImages(resultsEl);
+
             resultsEl.querySelectorAll('[data-pick-table]').forEach((card) => {
-              const pick = () => {
+              card.addEventListener('click', () => {
                 selectedTableId = card.dataset.pickTable;
-                renderTablesAndConfirm();
-              };
-              card.addEventListener('click', pick);
-              card.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  pick();
-                }
+                renderReservationTab(tabBody);
               });
             });
 
             const picked = displayList.find((t) => t.table_id === selectedTableId);
             if (!picked) {
-              confirmEl.innerHTML = `<p class="text-sm text-muted">Click any available table on the left to inspect its details and confirm your reservation.</p>`;
+              confirmEl.innerHTML = `<p class="text-sm text-muted">Select any available table card on the left to review its photo, schedule summary, and submit your reservation.</p>`;
               return;
             }
 
@@ -499,32 +637,38 @@ export function renderRestaurantDetailPage(root, restaurantId) {
                       </div>`
                 }
 
-                <div>
-                  <div class="flex justify-between items-center">
-                    <h4 style="font-size:1.15rem;">Table ${escapeHtml(picked.table_code)}</h4>
-                    <span class="badge badge-primary">Capacity: ${picked.capacity}</span>
-                  </div>
-                  <p class="text-sm text-secondary mt-1">${escapeHtml(picked.description || 'No additional description.')}</p>
-                  <div class="text-xs text-muted mt-2">
-                    <div><strong>Guests:</strong> ${lastCheckedWindow.guestCount}</div>
-                    <div><strong>Time:</strong> ${formatDateTime(lastCheckedWindow.startsAt)} – ${formatDateTime(lastCheckedWindow.endsAt)}</div>
+                <div class="card card-muted">
+                  <div class="card-body flex-col gap-2" style="padding:1rem;">
+                    <div class="flex justify-between items-center gap-2">
+                      <h3 class="card-title">Table ${escapeHtml(picked.table_code)}</h3>
+                      <span class="badge badge-primary">Capacity: ${picked.capacity}</span>
+                    </div>
+                    <p class="text-xs text-secondary">${escapeHtml(picked.description || 'Standard dining table.')}</p>
+                    <hr class="divider" style="margin:0.4rem 0;" />
+                    <div class="flex justify-between text-xs"><span class="text-muted">Restaurant</span><strong>${escapeHtml(restaurant.restaurant_name)}</strong></div>
+                    <div class="flex justify-between text-xs"><span class="text-muted">Guests</span><strong>${lastCheckedWindow.guestCount}</strong></div>
+                    <div class="flex justify-between text-xs"><span class="text-muted">Start</span><strong>${formatDateTime(lastCheckedWindow.startsAt)}</strong></div>
+                    <div class="flex justify-between text-xs"><span class="text-muted">End</span><strong>${formatDateTime(lastCheckedWindow.endsAt)}</strong></div>
                   </div>
                 </div>
 
                 <div class="form-group">
-                  <label class="form-label" for="res-notes">Special Requests / Notes (optional)</label>
-                  <textarea id="res-notes" class="textarea" style="min-height:70px;" placeholder="High chair, celebration note, seating preference…"></textarea>
+                  <label class="form-label" for="res-notes">Special Requests (optional)</label>
+                  <textarea id="res-notes" class="textarea" style="min-block-size:70px;" placeholder="High chair, celebration note, seating preference…"></textarea>
                 </div>
 
                 <div class="alert alert-warning text-xs">
-                  <span>You may cancel your reservation while it is awaiting restaurant confirmation. Once the restaurant confirms your reservation, cancellation through the customer account will no longer be available.</span>
+                  <span class="alert-icon">${icons.info}</span>
+                  <div>
+                    <strong>Cancellation Policy:</strong> You may cancel your reservation while its status is <strong>PENDING</strong>. Once confirmed by the restaurant, customer cancellation through the platform is unavailable.
+                  </div>
                 </div>
 
-                <div id="res-submit-err"></div>
+                <div id="res-submit-err" aria-live="assertive"></div>
 
                 <div class="flex-col gap-2">
-                  <button type="button" class="btn btn-primary w-full" id="btn-reserve-only">Reserve Table Only</button>
-                  <button type="button" class="btn btn-accent w-full" id="btn-reserve-preorder">Reserve Table & Pre-Order Food</button>
+                  <button type="button" class="btn btn-primary btn-lg w-full" id="btn-reserve-only">Submit Reservation</button>
+                  <button type="button" class="btn btn-accent w-full" id="btn-reserve-preorder">Reserve Table &amp; Pre-Order Food</button>
                 </div>
               </div>
             `;
@@ -536,16 +680,16 @@ export function renderRestaurantDetailPage(root, restaurantId) {
               errBox.innerHTML = '';
 
               if (!store.state.user) {
-                showToast('Please sign in as a customer to submit a reservation.', 'warning');
+                showToast('Please sign in as a verified customer to submit a reservation.', 'warning');
                 window.location.hash = '#/login';
                 return;
               }
               if (store.state.user.role !== 'CUSTOMER') {
-                errBox.innerHTML = `<div class="alert alert-danger">Only customer accounts can make reservations.</div>`;
+                errBox.innerHTML = `<div class="alert alert-danger">Only customer accounts can submit table reservations.</div>`;
                 return;
               }
               if (!store.isVerifiedCustomer()) {
-                errBox.innerHTML = `<div class="alert alert-warning">Identity verification must be APPROVED first. <a href="#/customer/verification">Verify account</a></div>`;
+                errBox.innerHTML = `<div class="alert alert-warning">Identity verification must be APPROVED first. <a href="#/customer/verification" class="font-semibold">Go to Verification</a></div>`;
                 return;
               }
 
@@ -579,7 +723,7 @@ export function renderRestaurantDetailPage(root, restaurantId) {
                   activeTab = 'menu';
                   renderPage();
                 } else {
-                  window.location.hash = '#/customer/transactions';
+                  window.location.hash = '#/customer/reservations';
                 }
               } catch (err) {
                 errBox.innerHTML = `<div class="alert alert-danger">${escapeHtml(err.message)}</div>`;
@@ -605,7 +749,7 @@ export function renderRestaurantDetailPage(root, restaurantId) {
             const btn = tabBody.querySelector('#check-avail-btn');
             btn.disabled = true;
             btn.textContent = 'Checking Availability…';
-            resultsEl.innerHTML = loadingState('Querying live table availability…');
+            resultsEl.innerHTML = loadingState('Checking live table availability…');
 
             try {
               lastCheckedTables = await tableService.list(restaurantId, {
@@ -615,12 +759,11 @@ export function renderRestaurantDetailPage(root, restaurantId) {
               });
               lastCheckedWindow = { guestCount, date, time, duration, startsAt, endsAt };
               selectedTableId = null;
-              renderTablesAndConfirm();
+              renderReservationTab(tabBody);
             } catch (err) {
               resultsEl.innerHTML = errorState(err.message);
-            } finally {
               btn.disabled = false;
-              btn.textContent = 'Check Available Tables';
+              btn.innerHTML = `${icons.search}<span>Check Available Tables</span>`;
             }
           });
 
@@ -629,73 +772,92 @@ export function renderRestaurantDetailPage(root, restaurantId) {
           }
         }
 
+        // ------------------------------------------------------------------
+        // Reviews Tab
+        // ------------------------------------------------------------------
         function renderReviewsTab(tabBody) {
           tabBody.innerHTML = `
-            <div class="card">
+            <section class="card">
               <div class="card-header">
-                <h3 class="card-title">Verified Restaurant Reviews</h3>
+                <div>
+                  <h2 class="card-title">Verified Restaurant Reviews</h2>
+                  <p class="card-subtitle">Submitted exclusively by diners after completed reservations or completed orders.</p>
+                </div>
                 ${ratingBadge(restaurant.average_rating, restaurant.review_count)}
               </div>
               <div class="card-body">
                 ${
                   restaurantReviews.length === 0
-                    ? emptyState('No restaurant reviews yet', 'Reviews can be submitted by customers after a completed reservation or completed order.')
-                    : `<div class="flex-col gap-3">
+                    ? emptyState(
+                        'No restaurant reviews yet',
+                        'Verified customers can submit a review once their reservation or order is completed.',
+                        '',
+                        icons.star
+                      )
+                    : `<div class="list-stack">
                         ${restaurantReviews
                           .map(
                             (rv) => `
-                          <div style="padding-bottom:1rem;border-bottom:1px solid var(--color-border);">
-                            <div class="flex justify-between items-center">
-                              <strong>${escapeHtml(rv.customer_name)}</strong>
-                              <span class="rating-pill"><span class="star-gold">${icons.star}</span> ${rv.rating}/5</span>
+                          <article class="list-row" style="align-items:flex-start;">
+                            <div class="flex-1">
+                              <div class="flex items-center justify-between gap-2 flex-wrap">
+                                <strong class="text-sm">${escapeHtml(rv.customer_name)}</strong>
+                                <span class="rating-pill"><span class="star-gold">${icons.star}</span> ${rv.rating}/5</span>
+                              </div>
+                              <p class="text-sm text-secondary mt-1">${escapeHtml(rv.review_text || 'Rated without written comment.')}</p>
+                              <span class="text-xs text-muted">${formatDateTime(rv.created_at)}</span>
                             </div>
-                            <p class="text-sm text-secondary mt-1">${escapeHtml(rv.review_text || 'Rated without written comment.')}</p>
-                            <span class="text-xs text-muted">${formatDateTime(rv.created_at)}</span>
-                          </div>
+                          </article>
                         `
                           )
                           .join('')}
                       </div>`
                 }
               </div>
-            </div>
+            </section>
           `;
         }
 
+        // ------------------------------------------------------------------
+        // Hours, Payments & Gallery Tab
+        // ------------------------------------------------------------------
         function renderInfoTab(tabBody) {
           const paymentMethods = detail.payment_methods || [];
           tabBody.innerHTML = `
-            <div class="two-col-layout">
-              <div class="flex-col gap-4">
-                <div class="card">
-                  <div class="card-header"><h3 class="card-title">Operating Hours</h3></div>
+            <div class="two-col-equal">
+              <div class="flex-col gap-5">
+                <section class="card">
+                  <div class="card-header"><h2 class="card-title">Weekly Operating Hours</h2></div>
                   <div class="card-body">
                     ${
                       operatingHours.length === 0
-                        ? `<p class="text-sm text-muted">No operating hours configured yet.</p>`
-                        : operatingHours
-                            .map(
-                              (h) => `
-                          <div class="flex justify-between text-sm mb-2">
-                            <span class="font-semibold">${DAY_NAMES[h.day_of_week]}</span>
-                            <span>${h.is_closed ? '<span class="badge badge-danger">Closed</span>' : `${formatTimeShort(h.opens_at)} – ${formatTimeShort(h.closes_at)}`}</span>
-                          </div>
-                        `
-                            )
-                            .join('')
+                        ? `<p class="text-sm text-muted">Operating hours have not been configured yet.</p>`
+                        : `<div class="list-stack">
+                            ${operatingHours
+                              .map(
+                                (h) => `
+                              <div class="list-row">
+                                <span class="font-semibold text-sm">${DAY_NAMES[h.day_of_week]}</span>
+                                <span>${h.is_closed ? statusBadge('INACTIVE').replace('INACTIVE', 'Closed') : `<span class="text-sm tabular-nums">${formatTimeShort(h.opens_at)} – ${formatTimeShort(h.closes_at)}</span>`}</span>
+                              </div>
+                            `
+                              )
+                              .join('')}
+                          </div>`
                     }
                   </div>
-                </div>
+                </section>
 
                 ${
                   closures.length > 0
-                    ? `<div class="card">
-                        <div class="card-header"><h3 class="card-title">Upcoming Scheduled Closures</h3></div>
-                        <div class="card-body">
+                    ? `<section class="card">
+                        <div class="card-header"><h2 class="card-title">Upcoming Scheduled Closures</h2></div>
+                        <div class="card-body flex-col gap-2">
                           ${closures
                             .map(
                               (c) => `
-                            <div class="alert alert-warning mb-2 text-sm">
+                            <div class="alert alert-warning text-sm">
+                              <span class="alert-icon">${icons.clock}</span>
                               <div>
                                 <strong>${formatDateTime(c.starts_at)} – ${formatDateTime(c.ends_at)}</strong>
                                 ${c.reason ? `<div class="text-xs mt-1">${escapeHtml(c.reason)}</div>` : ''}
@@ -705,62 +867,68 @@ export function renderRestaurantDetailPage(root, restaurantId) {
                             )
                             .join('')}
                         </div>
-                      </div>`
+                      </section>`
                     : ''
                 }
               </div>
 
-              <div class="flex-col gap-4">
-                <div class="card">
-                  <div class="card-header"><h3 class="card-title">Direct Online Payment Accounts</h3></div>
+              <div class="flex-col gap-5">
+                <section class="card">
+                  <div class="card-header"><h2 class="card-title">Direct Payment Accounts</h2></div>
                   <div class="card-body">
-                    <p class="text-xs text-muted mb-3">Cash is accepted directly at the restaurant/delivery. For online transfers, send funds directly to the restaurant account below and upload your proof.</p>
+                    <p class="text-xs text-muted mb-3">
+                      Cash is accepted directly at the restaurant or upon delivery. For online transfers, send payment directly to the restaurant's account below and upload your receipt proof during checkout.
+                    </p>
                     ${
                       paymentMethods.length === 0
                         ? `<p class="text-sm text-muted">This restaurant currently accepts Cash payments only.</p>`
-                        : paymentMethods
-                            .map(
-                              (pm) => `
-                          <div class="card mb-3">
-                            <div class="card-body flex gap-3 items-center flex-wrap" style="padding:0.9rem;">
-                              <div style="flex:1;min-width:180px;">
-                                <div class="font-bold">${escapeHtml(pm.provider_name)}</div>
-                                <div class="text-sm text-secondary">${escapeHtml(pm.account_name || '')}</div>
-                                <div class="text-sm mono">${escapeHtml(pm.account_number_masked || '')}</div>
-                                ${pm.payment_instructions ? `<p class="text-xs text-muted mt-1">${escapeHtml(pm.payment_instructions)}</p>` : ''}
+                        : `<div class="flex-col gap-3">
+                            ${paymentMethods
+                              .map(
+                                (pm) => `
+                              <div class="card card-muted">
+                                <div class="card-body flex gap-3 items-center flex-wrap" style="padding:0.95rem;">
+                                  <div class="flex-1" style="min-width:170px;">
+                                    <div class="font-bold text-sm">${escapeHtml(pm.provider_name)}</div>
+                                    <div class="text-sm text-secondary">${escapeHtml(pm.account_name || '')}</div>
+                                    <div class="text-sm mono">${escapeHtml(pm.account_number_masked || '')}</div>
+                                    ${pm.payment_instructions ? `<p class="text-xs text-muted mt-1">${escapeHtml(pm.payment_instructions)}</p>` : ''}
+                                  </div>
+                                  ${
+                                    pm.qr_url
+                                      ? `<div style="width:104px;height:104px;border:1px solid var(--color-border);border-radius:8px;overflow:hidden;background:#fff;">${secureImageTag(pm.qr_url, `${pm.provider_name} QR Code`)}</div>`
+                                      : ''
+                                  }
+                                </div>
                               </div>
-                              ${
-                                pm.qr_url
-                                  ? `<div style="width:100px;height:100px;border:1px solid var(--color-border);border-radius:8px;overflow:hidden;">${secureImageTag(pm.qr_url, pm.provider_name)}</div>`
-                                  : ''
-                              }
-                            </div>
-                          </div>
-                        `
-                            )
-                            .join('')
+                            `
+                              )
+                              .join('')}
+                          </div>`
                     }
                   </div>
-                </div>
+                </section>
 
                 ${
                   images.length > 0
-                    ? `<div class="card">
-                        <div class="card-header"><h3 class="card-title">Photo Gallery</h3></div>
+                    ? `<section class="card">
+                        <div class="card-header"><h2 class="card-title">Photo Gallery</h2></div>
                         <div class="card-body">
-                          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:0.75rem;">
+                          <div class="gallery-grid">
                             ${images
                               .map(
                                 (img) => `
-                              <div style="border-radius:8px;overflow:hidden;border:1px solid var(--color-border);aspect-ratio:4/3;">
-                                ${secureImageTag(img.url, img.caption || restaurant.restaurant_name)}
+                              <div class="gallery-tile">
+                                <div class="gallery-tile-media">
+                                  ${secureImageTag(img.url, img.caption || restaurant.restaurant_name)}
+                                </div>
                               </div>
                             `
                               )
                               .join('')}
                           </div>
                         </div>
-                      </div>`
+                      </section>`
                     : ''
                 }
               </div>

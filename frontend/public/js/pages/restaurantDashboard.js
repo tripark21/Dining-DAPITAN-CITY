@@ -1,5 +1,5 @@
 import { escapeHtml } from '../core/dom.js';
-import { formatCurrency, formatDateTime } from '../core/format.js';
+import { formatCurrency, formatDateTime, ROLE_LABELS } from '../core/format.js';
 import { icons } from '../core/icons.js';
 import { store } from '../core/store.js';
 import { authService } from '../services/authService.js';
@@ -8,7 +8,13 @@ import { orderService } from '../services/orderService.js';
 import { paymentService } from '../services/paymentService.js';
 import { reservationService } from '../services/reservationService.js';
 import { restaurantService } from '../services/restaurantService.js';
-import { emptyState, errorState, loadingState, statusBadge } from '../components/badges.js';
+import {
+  emptyState,
+  errorState,
+  horizontalBarChart,
+  loadingState,
+  statusBadge,
+} from '../components/badges.js';
 import { renderDashboardShell } from '../components/dashboardShell.js';
 import { bindFilePreview } from '../components/secureMedia.js';
 import { showToast } from '../components/toast.js';
@@ -19,46 +25,84 @@ export function getRolePrefix(role) {
   return 'staff';
 }
 
-export function buildRestaurantNav(role) {
+export function buildRestaurantNavGroups(role) {
   const prefix = getRolePrefix(role);
+
   if (role === 'RESTAURANT_STAFF') {
     return [
-      { href: `#/${prefix}/dashboard`, label: 'Shift Dashboard', icon: icons.home },
-      { href: `#/${prefix}/reservations`, label: 'Reservations', icon: icons.calendar },
-      { href: `#/${prefix}/orders`, label: 'Orders & Delivery', icon: icons.bag },
-      { href: `#/${prefix}/payments`, label: 'Payment Verification', icon: icons.creditCard },
-      { href: `#/${prefix}/menu`, label: 'Menu Availability', icon: icons.utensils },
+      {
+        title: 'Shift Operations',
+        items: [
+          { href: `#/${prefix}/dashboard`, label: 'Shift Desk', icon: icons.home },
+          { href: `#/${prefix}/reservations`, label: 'Reservations', icon: icons.calendar },
+          { href: `#/${prefix}/orders`, label: 'Order Queue', icon: icons.bag },
+          { href: `#/${prefix}/payments`, label: 'Payments & Cash', icon: icons.creditCard },
+          { href: `#/${prefix}/menu`, label: 'Menu Availability', icon: icons.utensils },
+        ],
+      },
     ];
   }
 
-  const items = [
-    { href: `#/${prefix}/dashboard`, label: 'Dashboard', icon: icons.home },
-    { href: `#/${prefix}/reservations`, label: 'Reservations', icon: icons.calendar },
-    { href: `#/${prefix}/orders`, label: 'Orders & Delivery', icon: icons.bag },
-    { href: `#/${prefix}/payments`, label: 'Payments & Proofs', icon: icons.creditCard },
-    { href: `#/${prefix}/menu`, label: 'Menu Management', icon: icons.utensils },
-    { href: `#/${prefix}/tables`, label: 'Tables', icon: icons.table },
-    { href: `#/${prefix}/hours`, label: 'Hours & Closures', icon: icons.clock },
-    { href: `#/${prefix}/profile`, label: 'Profile & Permits', icon: icons.store },
-    { href: `#/${prefix}/payment-methods`, label: 'Payment Accounts', icon: icons.file },
-    { href: `#/${prefix}/staff`, label: 'Staff Members', icon: icons.users },
-    { href: `#/${prefix}/reports`, label: 'Reports', icon: icons.chart },
+  const groups = [
+    {
+      title: 'Daily Operations',
+      items: [
+        { href: `#/${prefix}/dashboard`, label: role === 'RESTAURANT_MANAGER' ? 'Operations Hub' : 'Owner Dashboard', icon: icons.home },
+        { href: `#/${prefix}/reservations`, label: 'Reservations', icon: icons.calendar },
+        { href: `#/${prefix}/orders`, label: 'Orders & Delivery', icon: icons.bag },
+        { href: `#/${prefix}/payments`, label: 'Payments & Proofs', icon: icons.creditCard },
+      ],
+    },
+    {
+      title: 'Venue & Catalog',
+      items: [
+        { href: `#/${prefix}/tables`, label: 'Tables', icon: icons.table },
+        { href: `#/${prefix}/menu`, label: 'Menu Management', icon: icons.utensils },
+        { href: `#/${prefix}/hours`, label: 'Hours & Closures', icon: icons.clock },
+        { href: `#/${prefix}/delivery`, label: 'Delivery Settings', icon: icons.truck },
+      ],
+    },
+    {
+      title: 'Business & Team',
+      items: [
+        { href: `#/${prefix}/profile`, label: 'Profile & Permits', icon: icons.store },
+        { href: `#/${prefix}/payment-methods`, label: 'Payment Accounts', icon: icons.file },
+        { href: `#/${prefix}/staff`, label: 'Staff Members', icon: icons.users },
+        { href: `#/${prefix}/reports`, label: 'Reports', icon: icons.chart },
+      ],
+    },
   ];
 
   if (role === 'RESTAURANT_OWNER') {
-    items.push({ href: '#/owner/new-restaurant', label: '+ Register Restaurant', icon: icons.store });
+    groups[2].items.push({
+      href: '#/owner/new-restaurant',
+      label: 'Add Restaurant',
+      icon: icons.plus,
+    });
   }
-  return items;
+
+  return groups;
+}
+
+export function buildRestaurantNav(role) {
+  return buildRestaurantNavGroups(role).flatMap((g) => g.items);
 }
 
 export async function mountRestaurantWorkspace(root, { sectionTitle, activeRoute, renderBody }) {
   const role = store.state.user?.role;
-  const navItems = buildRestaurantNav(role);
+  const prefix = getRolePrefix(role);
+  const navGroups = buildRestaurantNavGroups(role);
+  const isStaff = role === 'RESTAURANT_STAFF';
 
   renderDashboardShell(root, {
     title: sectionTitle,
     activeRoute,
-    navItems,
+    navGroups,
+    isStaff,
+    breadcrumbs: [
+      { label: ROLE_LABELS[role] || 'Restaurant', href: `#/${prefix}/dashboard` },
+      { label: sectionTitle },
+    ],
     contentHtml: loadingState('Loading restaurant workspace…'),
   });
 
@@ -74,24 +118,33 @@ export async function mountRestaurantWorkspace(root, { sectionTitle, activeRoute
       renderDashboardShell(root, {
         title: sectionTitle,
         activeRoute,
-        navItems,
-        contentHtml: emptyState(
+        navGroups,
+        isStaff,
+        contentHtml: `<div class="card">${emptyState(
           'No Active Restaurant Assignment',
-          'Your account is not currently assigned to an active restaurant. Please contact your restaurant owner or manager.'
-        ),
+          'Your account is not currently assigned to an active restaurant. Please contact your restaurant owner or manager.',
+          '',
+          icons.store
+        )}</div>`,
       });
       return;
     }
 
-    let activeRestaurant =
+    const activeRestaurant =
       myRestaurants.find((r) => r.restaurant_id === store.state.activeRestaurantId) ||
       myRestaurants[0];
     store.setActiveRestaurant(activeRestaurant.restaurant_id);
 
     renderDashboardShell(root, {
-      title: `${sectionTitle} — ${activeRestaurant.restaurant_name}`,
+      title: sectionTitle,
+      subtitle: `${activeRestaurant.restaurant_name} · ${activeRestaurant.status}`,
       activeRoute,
-      navItems,
+      navGroups,
+      isStaff,
+      breadcrumbs: [
+        { label: activeRestaurant.restaurant_name, href: `#/${prefix}/dashboard` },
+        { label: sectionTitle },
+      ],
       restaurantSwitcher: {
         options: myRestaurants,
         activeId: activeRestaurant.restaurant_id,
@@ -110,7 +163,8 @@ export async function mountRestaurantWorkspace(root, { sectionTitle, activeRoute
     renderDashboardShell(root, {
       title: sectionTitle,
       activeRoute,
-      navItems,
+      navGroups,
+      isStaff,
       contentHtml: errorState(err.message),
     });
   }
@@ -119,10 +173,18 @@ export async function mountRestaurantWorkspace(root, { sectionTitle, activeRoute
 export function renderRestaurantDashboardPage(root) {
   const role = store.state.user?.role;
   const prefix = getRolePrefix(role);
+  const isOwner = role === 'RESTAURANT_OWNER';
+  const isManager = role === 'RESTAURANT_MANAGER';
   const isStaff = role === 'RESTAURANT_STAFF';
 
+  const sectionTitle = isStaff
+    ? 'Staff Shift Desk'
+    : isManager
+    ? 'Manager Operations Hub'
+    : 'Owner Dashboard';
+
   mountRestaurantWorkspace(root, {
-    sectionTitle: isStaff ? 'Staff Shift Dashboard' : 'Restaurant Dashboard',
+    sectionTitle,
     activeRoute: `#/${prefix}/dashboard`,
     async renderBody(stage, restaurant) {
       try {
@@ -138,93 +200,382 @@ export function renderRestaurantDashboardPage(root) {
         const payments = payData.payments || [];
         const menuItems = menuData.items || [];
 
+        const nowMs = Date.now();
         const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
         const todayReservations = reservations.filter(
           (r) =>
             new Date(r.starts_at).toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' }) ===
             todayStr
         );
+        const upcomingConfirmed = reservations.filter(
+          (r) => r.status === 'CONFIRMED' && new Date(r.starts_at).getTime() >= nowMs
+        );
         const pendingRes = reservations.filter((r) => r.status === 'PENDING');
         const pendingOrders = orders.filter((o) => o.status === 'PENDING');
-        const preparingOrders = orders.filter((o) => o.status === 'PREPARING');
-        const readyOrders = orders.filter((o) => o.status === 'READY');
+        const activeOrders = orders.filter((o) =>
+          ['CONFIRMED', 'PREPARING', 'READY', 'OUT_FOR_DELIVERY'].includes(o.status)
+        );
         const awaitingPay = payments.filter((p) => p.status === 'AWAITING_VERIFICATION');
+        const unpaidCash = payments.filter((p) => p.method_type === 'CASH' && p.status === 'UNPAID');
         const confirmedRevenue = payments
           .filter((p) => p.status === 'VERIFIED' || p.status === 'CASH_RECEIVED')
           .reduce((sum, p) => sum + Number(p.amount_confirmed || 0), 0);
         const availableMenuCount = menuItems.filter((m) => m.is_available).length;
 
-        stage.innerHTML = `
-          ${
-            restaurant.status !== 'APPROVED'
-              ? `<div class="alert alert-warning mb-5">
+        const approvalAlert =
+          restaurant.status !== 'APPROVED'
+            ? `<div class="alert alert-warning mb-5">
+                <span class="alert-icon">${icons.alert}</span>
+                <div>
+                  <strong>Restaurant Application Status: ${escapeHtml(restaurant.status)}</strong>
+                  <p class="text-sm mt-1">
+                    ${
+                      restaurant.status === 'PENDING'
+                        ? 'Your restaurant is awaiting System Administrator approval. Upload your business permits under Profile & Permits if not yet submitted. Unapproved venues are hidden from public discovery.'
+                        : restaurant.rejection_reason
+                        ? `Admin Remarks: ${escapeHtml(restaurant.rejection_reason)}`
+                        : 'This restaurant is currently not visible in public discovery.'
+                    }
+                  </p>
+                </div>
+              </div>`
+            : '';
+
+        // ---- ROLE 1: STAFF STREAMLINED SHIFT INTERFACE ----
+        if (isStaff) {
+          stage.innerHTML = `
+            ${approvalAlert}
+            <div class="alert alert-info mb-5 text-sm">
+              <span class="alert-icon">${icons.info}</span>
+              <div><strong>Shift Focus:</strong> Confirm or check in table reservations, move active orders through kitchen &amp; fulfillment, verify payment proofs, record cash received, and update dish availability.</div>
+            </div>
+
+            <div class="stats-grid mb-6">
+              <div class="stat-card">
+                <div class="stat-card-top"><span>Today's Reservations</span><span class="stat-card-icon">${icons.calendar}</span></div>
+                <div class="stat-card-value">${todayReservations.length}</div>
+                <div class="stat-card-sub">${pendingRes.length} pending confirmation</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-card-top"><span>Active Order Queue</span><span class="stat-card-icon is-info">${icons.bag}</span></div>
+                <div class="stat-card-value">${pendingOrders.length + activeOrders.length}</div>
+                <div class="stat-card-sub">${pendingOrders.length} new · ${activeOrders.length} in kitchen/dispatch</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-card-top"><span>Proofs to Verify</span><span class="stat-card-icon is-warning">${icons.creditCard}</span></div>
+                <div class="stat-card-value">${awaitingPay.length}</div>
+                <div class="stat-card-sub">${unpaidCash.length} cash order${unpaidCash.length === 1 ? '' : 's'} unpaid</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-card-top"><span>Available Dishes</span><span class="stat-card-icon">${icons.utensils}</span></div>
+                <div class="stat-card-value">${availableMenuCount}/${menuItems.length}</div>
+                <div class="stat-card-sub"><a href="#/staff/menu">Toggle availability →</a></div>
+              </div>
+            </div>
+
+            <div class="two-col-equal">
+              <section class="card">
+                <div class="card-header">
                   <div>
-                    <strong>Restaurant Application Status: ${escapeHtml(restaurant.status)}</strong>
-                    <p class="text-sm mt-1">
-                      ${
-                        restaurant.status === 'PENDING'
-                          ? 'Your restaurant is awaiting System Administrator review. Upload your business permits in Profile & Permits if not yet submitted. Unapproved restaurants do not appear in public discovery.'
-                          : restaurant.rejection_reason
-                          ? `Remarks: ${escapeHtml(restaurant.rejection_reason)}`
-                          : 'Your restaurant is not currently visible in public discovery.'
-                      }
-                    </p>
+                    <h2 class="card-title">Today's &amp; Pending Check-Ins</h2>
+                    <p class="card-subtitle">Confirm pending bookings or mark seated guests complete.</p>
                   </div>
-                </div>`
-              : ''
-          }
+                  <a href="#/staff/reservations" class="btn btn-primary btn-sm">Open Queue</a>
+                </div>
+                <div class="card-body">
+                  ${
+                    todayReservations.length + pendingRes.length === 0
+                      ? emptyState('No reservations waiting', 'Today’s check-ins and pending table bookings will appear here.', '', icons.calendar)
+                      : `<div class="list-stack">
+                          ${[...pendingRes, ...todayReservations.filter((r) => r.status !== 'PENDING')]
+                            .slice(0, 6)
+                            .map(
+                              (r) => `
+                            <div class="list-row">
+                              <div>
+                                <div class="font-semibold text-sm">${escapeHtml(r.customer_name)} · Table ${escapeHtml(r.table_code)}</div>
+                                <div class="text-xs text-muted">${formatDateTime(r.starts_at)} · ${r.guest_count} guest${r.guest_count === 1 ? '' : 's'}</div>
+                              </div>
+                              ${statusBadge(r.status)}
+                            </div>
+                          `
+                            )
+                            .join('')}
+                        </div>`
+                  }
+                </div>
+              </section>
+
+              <section class="card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="card-title">Active Order Queue</h2>
+                    <p class="card-subtitle">Pending, preparing, ready, and out-for-delivery orders.</p>
+                  </div>
+                  <a href="#/staff/orders" class="btn btn-primary btn-sm">Order Board</a>
+                </div>
+                <div class="card-body">
+                  ${
+                    pendingOrders.length + activeOrders.length === 0
+                      ? emptyState('No active orders', 'Incoming orders for your shift will show up here.', '', icons.bag)
+                      : `<div class="list-stack">
+                          ${[...pendingOrders, ...activeOrders]
+                            .slice(0, 6)
+                            .map(
+                              (o) => `
+                            <div class="list-row">
+                              <div>
+                                <div class="font-semibold text-sm"><span class="mono">#${escapeHtml(o.order_number)}</span> · ${escapeHtml(o.customer_name)}</div>
+                                <div class="text-xs text-muted">${escapeHtml(o.order_type)} (${escapeHtml(o.fulfillment)}) · ${formatCurrency(o.total_amount)}</div>
+                              </div>
+                              ${statusBadge(o.status)}
+                            </div>
+                          `
+                            )
+                            .join('')}
+                        </div>`
+                  }
+                </div>
+              </section>
+            </div>
+          `;
+          return;
+        }
+
+        // ---- ROLE 2: MANAGER OPERATIONS COMMAND CENTER ----
+        if (isManager) {
+          stage.innerHTML = `
+            ${approvalAlert}
+            <div class="stats-grid mb-6">
+              <div class="stat-card">
+                <div class="stat-card-top"><span>Pending Reservations</span><span class="stat-card-icon is-warning">${icons.clock}</span></div>
+                <div class="stat-card-value">${pendingRes.length}</div>
+                <div class="stat-card-sub"><a href="#/manager/reservations">Review queue →</a></div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-card-top"><span>Today's &amp; Upcoming</span><span class="stat-card-icon">${icons.calendar}</span></div>
+                <div class="stat-card-value">${todayReservations.length}</div>
+                <div class="stat-card-sub">${upcomingConfirmed.length} upcoming confirmed</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-card-top"><span>Pending / Active Orders</span><span class="stat-card-icon is-info">${icons.bag}</span></div>
+                <div class="stat-card-value">${pendingOrders.length + activeOrders.length}</div>
+                <div class="stat-card-sub">${pendingOrders.length} pending · ${activeOrders.length} active</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-card-top"><span>Proofs Awaiting Check</span><span class="stat-card-icon is-warning">${icons.creditCard}</span></div>
+                <div class="stat-card-value">${awaitingPay.length}</div>
+                <div class="stat-card-sub"><a href="#/manager/payments">Verify receipts →</a></div>
+              </div>
+            </div>
+
+            <div class="two-col-equal mb-6">
+              <section class="card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="card-title">Needs Action: Pending Reservations</h2>
+                    <p class="card-subtitle">Confirm or reject incoming table requests promptly.</p>
+                  </div>
+                  <a href="#/manager/reservations" class="btn btn-secondary btn-sm">Manage All</a>
+                </div>
+                <div class="card-body">
+                  ${
+                    pendingRes.length === 0
+                      ? emptyState('All reservations handled', 'No pending bookings awaiting manager confirmation.', '', icons.checkCircle)
+                      : `<div class="list-stack">
+                          ${pendingRes
+                            .slice(0, 6)
+                            .map(
+                              (r) => `
+                            <div class="list-row">
+                              <div>
+                                <div class="font-semibold text-sm">${escapeHtml(r.customer_name)} · Table ${escapeHtml(r.table_code)}</div>
+                                <div class="text-xs text-muted">${formatDateTime(r.starts_at)} · ${r.guest_count} guests</div>
+                              </div>
+                              ${statusBadge(r.status)}
+                            </div>
+                          `
+                            )
+                            .join('')}
+                        </div>`
+                  }
+                </div>
+              </section>
+
+              <section class="card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="card-title">Live Order Operations</h2>
+                    <p class="card-subtitle">Monitor kitchen preparation and restaurant-managed deliveries.</p>
+                  </div>
+                  <a href="#/manager/orders" class="btn btn-secondary btn-sm">Open Board</a>
+                </div>
+                <div class="card-body">
+                  ${
+                    orders.length === 0
+                      ? emptyState('No orders yet', 'Incoming food orders will appear here in real time.', '', icons.bag)
+                      : `<div class="list-stack">
+                          ${orders
+                            .slice(0, 6)
+                            .map(
+                              (o) => `
+                            <div class="list-row">
+                              <div>
+                                <div class="font-semibold text-sm"><span class="mono">#${escapeHtml(o.order_number)}</span> · ${escapeHtml(o.customer_name)}</div>
+                                <div class="text-xs text-muted">${escapeHtml(o.order_type)} (${escapeHtml(o.fulfillment)}) · ${formatCurrency(o.total_amount)}</div>
+                              </div>
+                              ${statusBadge(o.status)}
+                            </div>
+                          `
+                            )
+                            .join('')}
+                        </div>`
+                  }
+                </div>
+              </section>
+            </div>
+
+            <section class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Payment Proofs Awaiting Verification (${awaitingPay.length})</h2>
+                  <p class="card-subtitle">Direct customer transfers requiring exact full-amount check.</p>
+                </div>
+                <a href="#/manager/payments" class="btn btn-primary btn-sm">Open Payment Queue</a>
+              </div>
+              <div class="card-body">
+                ${
+                  awaitingPay.length === 0
+                    ? `<p class="text-sm text-muted">No online payment proofs currently waiting for verification.</p>`
+                    : `<div class="list-stack">
+                        ${awaitingPay
+                          .slice(0, 5)
+                          .map(
+                            (p) => `
+                          <div class="list-row">
+                            <div>
+                              <strong class="mono text-sm">Order #${escapeHtml(p.order_number)}</strong>
+                              <span class="text-xs text-muted" style="margin-left:0.5rem;">Ref: ${escapeHtml(p.reference_number || 'Pending')}</span>
+                            </div>
+                            <div class="flex items-center gap-3">
+                              <strong class="tabular-nums text-primary">${formatCurrency(p.amount_expected)}</strong>
+                              ${statusBadge(p.status)}
+                            </div>
+                          </div>
+                        `
+                          )
+                          .join('')}
+                      </div>`
+                }
+              </div>
+            </section>
+          `;
+          return;
+        }
+
+        // ---- ROLE 3: OWNER EXECUTIVE RESTAURANT DASHBOARD ----
+        const resByStatus = reservations.reduce((acc, r) => {
+          acc[r.status] = (acc[r.status] || 0) + 1;
+          return acc;
+        }, {});
+        const ordByStatus = orders.reduce((acc, o) => {
+          acc[o.status] = (acc[o.status] || 0) + 1;
+          return acc;
+        }, {});
+
+        stage.innerHTML = `
+          ${approvalAlert}
 
           <div class="stats-grid mb-6">
             <div class="stat-card">
-              <div class="stat-card-top"><span>Approval Status</span>${icons.store}</div>
+              <div class="stat-card-top"><span>Approval Status</span><span class="stat-card-icon">${icons.store}</span></div>
               <div class="mt-1">${statusBadge(restaurant.status)}</div>
-              <div class="stat-card-sub">${escapeHtml(restaurant.barangay || restaurant.city)}</div>
+              <div class="stat-card-sub">${escapeHtml([restaurant.barangay, restaurant.city].filter(Boolean).join(', '))}</div>
             </div>
             <div class="stat-card">
-              <div class="stat-card-top"><span>Pending Reservations</span>${icons.calendar}</div>
-              <div class="stat-card-value">${pendingRes.length}</div>
-              <div class="stat-card-sub">${isStaff ? `${todayReservations.length} scheduled today` : `${reservations.length} total loaded`}</div>
+              <div class="stat-card-top"><span>Reservations</span><span class="stat-card-icon">${icons.calendar}</span></div>
+              <div class="stat-card-value">${resData.pagination?.total ?? reservations.length}</div>
+              <div class="stat-card-sub">${pendingRes.length} pending · ${todayReservations.length} today</div>
             </div>
             <div class="stat-card">
-              <div class="stat-card-top"><span>Pending Orders</span>${icons.bag}</div>
-              <div class="stat-card-value">${pendingOrders.length}</div>
-              <div class="stat-card-sub">${preparingOrders.length} preparing · ${readyOrders.length} ready</div>
+              <div class="stat-card-top"><span>Food Orders</span><span class="stat-card-icon is-info">${icons.bag}</span></div>
+              <div class="stat-card-value">${ordData.pagination?.total ?? orders.length}</div>
+              <div class="stat-card-sub">${pendingOrders.length} pending · ${activeOrders.length} active</div>
             </div>
             <div class="stat-card">
-              <div class="stat-card-top"><span>Proofs Awaiting Check</span>${icons.creditCard}</div>
-              <div class="stat-card-value">${awaitingPay.length}</div>
-              <div class="stat-card-sub"><a href="#/${prefix}/payments">Review payment queue →</a></div>
+              <div class="stat-card-top"><span>Verified &amp; Cash Total</span><span class="stat-card-icon">${icons.chart}</span></div>
+              <div class="stat-card-value is-currency">${formatCurrency(confirmedRevenue)}</div>
+              <div class="stat-card-sub">${awaitingPay.length} proof${awaitingPay.length === 1 ? '' : 's'} awaiting review</div>
             </div>
-            ${
-              !isStaff
-                ? `<div class="stat-card">
-                    <div class="stat-card-top"><span>Verified / Cash Total</span>${icons.chart}</div>
-                    <div class="stat-card-value" style="font-size:1.5rem;">${formatCurrency(confirmedRevenue)}</div>
-                    <div class="stat-card-sub">${availableMenuCount}/${menuItems.length} menu items available</div>
-                  </div>`
-                : ''
-            }
+            <div class="stat-card">
+              <div class="stat-card-top"><span>Active Menu Items</span><span class="stat-card-icon">${icons.utensils}</span></div>
+              <div class="stat-card-value">${availableMenuCount}/${menuItems.length}</div>
+              <div class="stat-card-sub"><a href="#/owner/menu">Manage menu →</a></div>
+            </div>
           </div>
 
-          <div class="two-col-layout">
-            <div class="card">
+          <div class="two-col-equal mb-6">
+            <section class="card">
               <div class="card-header">
-                <h3 class="card-title">Action Needed: Pending Reservations</h3>
-                <a href="#/${prefix}/reservations" class="btn btn-secondary btn-sm">Manage All</a>
+                <h2 class="card-title">Reservation Breakdown</h2>
+                <a href="#/owner/reservations" class="btn btn-ghost btn-sm">View All</a>
+              </div>
+              <div class="card-body">
+                ${horizontalBarChart({
+                  caption: 'Live count of reservations by current status (up to 100 latest records).',
+                  rows: Object.entries(resByStatus).map(([k, v]) => ({
+                    label: k.replace(/_/g, ' '),
+                    value: v,
+                    tone: k === 'CONFIRMED' || k === 'COMPLETED' ? 'success' : k === 'PENDING' ? 'warning' : 'danger',
+                  })),
+                })}
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="card-header">
+                <h2 class="card-title">Order Pipeline Breakdown</h2>
+                <a href="#/owner/reports" class="btn btn-ghost btn-sm">Full Reports</a>
+              </div>
+              <div class="card-body">
+                ${horizontalBarChart({
+                  caption: 'Live count of food orders by current status (up to 100 latest records).',
+                  rows: Object.entries(ordByStatus).map(([k, v]) => ({
+                    label: k.replace(/_/g, ' '),
+                    value: v,
+                    tone:
+                      k === 'COMPLETED' || k === 'CONFIRMED'
+                        ? 'success'
+                        : k === 'READY' || k === 'OUT_FOR_DELIVERY'
+                        ? 'info'
+                        : k === 'PENDING' || k === 'PREPARING'
+                        ? 'warning'
+                        : 'danger',
+                  })),
+                })}
+              </div>
+            </section>
+          </div>
+
+          <div class="two-col-equal">
+            <section class="card">
+              <div class="card-header">
+                <h2 class="card-title">Pending Reservations</h2>
+                <a href="#/owner/reservations" class="btn btn-secondary btn-sm">Manage Queue</a>
               </div>
               <div class="card-body">
                 ${
                   pendingRes.length === 0
-                    ? emptyState('All caught up', 'No pending reservations awaiting confirmation.')
-                    : `<div class="flex-col gap-3">
+                    ? emptyState('Queue clear', 'No pending reservations awaiting confirmation.', '', icons.calendar)
+                    : `<div class="list-stack">
                         ${pendingRes
                           .slice(0, 6)
                           .map(
                             (r) => `
-                          <div class="flex justify-between items-center flex-wrap gap-2" style="padding-bottom:0.75rem;border-bottom:1px solid var(--color-border);">
+                          <div class="list-row">
                             <div>
-                              <div class="font-semibold">${escapeHtml(r.customer_name)} · Table ${escapeHtml(r.table_code)}</div>
-                              <div class="text-xs text-muted">${formatDateTime(r.starts_at)} · ${r.guest_count} guest(s)</div>
+                              <div class="font-semibold text-sm">${escapeHtml(r.customer_name)} · Table ${escapeHtml(r.table_code)}</div>
+                              <div class="text-xs text-muted">${formatDateTime(r.starts_at)} · ${r.guest_count} guests</div>
                             </div>
                             ${statusBadge(r.status)}
                           </div>
@@ -234,25 +585,25 @@ export function renderRestaurantDashboardPage(root) {
                       </div>`
                 }
               </div>
-            </div>
+            </section>
 
-            <div class="card">
+            <section class="card">
               <div class="card-header">
-                <h3 class="card-title">Incoming & Active Orders</h3>
-                <a href="#/${prefix}/orders" class="btn btn-secondary btn-sm">Open Order Board</a>
+                <h2 class="card-title">Recent Orders</h2>
+                <a href="#/owner/orders" class="btn btn-secondary btn-sm">Order Board</a>
               </div>
               <div class="card-body">
                 ${
                   orders.length === 0
-                    ? emptyState('No orders yet', 'Customer dine-in pre-orders and takeout orders will appear here.')
-                    : `<div class="flex-col gap-3">
+                    ? emptyState('No orders yet', 'Customer dine-in pre-orders and takeout orders will appear here.', '', icons.bag)
+                    : `<div class="list-stack">
                         ${orders
                           .slice(0, 6)
                           .map(
                             (o) => `
-                          <div class="flex justify-between items-center flex-wrap gap-2" style="padding-bottom:0.75rem;border-bottom:1px solid var(--color-border);">
+                          <div class="list-row">
                             <div>
-                              <div class="font-semibold"><span class="mono">#${escapeHtml(o.order_number)}</span> · ${escapeHtml(o.customer_name)}</div>
+                              <div class="font-semibold text-sm"><span class="mono">#${escapeHtml(o.order_number)}</span> · ${escapeHtml(o.customer_name)}</div>
                               <div class="text-xs text-muted">${escapeHtml(o.order_type)} (${escapeHtml(o.fulfillment)}) · ${formatCurrency(o.total_amount)}</div>
                             </div>
                             ${statusBadge(o.status)}
@@ -263,7 +614,7 @@ export function renderRestaurantDashboardPage(root) {
                       </div>`
                 }
               </div>
-            </div>
+            </section>
           </div>
         `;
       } catch (err) {
@@ -274,81 +625,96 @@ export function renderRestaurantDashboardPage(root) {
 }
 
 export function renderOwnerNewRestaurantPage(root, isFirstOnboarding = false) {
-  const navItems = buildRestaurantNav('RESTAURANT_OWNER');
+  const navGroups = buildRestaurantNavGroups('RESTAURANT_OWNER');
   renderDashboardShell(root, {
     title: isFirstOnboarding ? 'Register Your Restaurant' : 'Register Another Restaurant',
     activeRoute: '#/owner/new-restaurant',
-    navItems,
+    navGroups,
+    breadcrumbs: [
+      { label: 'Restaurant Owner', href: '#/owner/dashboard' },
+      { label: 'Register Restaurant' },
+    ],
     contentHtml: `
-      <div class="card" style="max-width:760px;">
+      <div class="card" style="max-width:780px;">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Restaurant Application & Business Permit</h3>
-            <p class="text-xs text-muted mt-1">New restaurants start in PENDING status until reviewed and approved by a System Administrator.</p>
+            <h2 class="card-title">Restaurant Application &amp; Business Permit</h2>
+            <p class="card-subtitle">Submitted applications start in PENDING status until reviewed and approved by a System Administrator.</p>
           </div>
         </div>
         <div class="card-body">
-          <form id="new-rest-form" class="flex-col gap-4">
-            <div class="form-group">
-              <label class="form-label">Restaurant Name <span class="req">*</span></label>
-              <input name="restaurant_name" class="input" required maxlength="180" placeholder="e.g. Sunset Bay Grill" />
-            </div>
-            <div class="form-group">
-              <label class="form-label">Description</label>
-              <textarea name="description" class="textarea" placeholder="Describe your cuisine, specialties, and atmosphere…"></textarea>
-            </div>
-            <div class="form-grid">
+          <form id="new-rest-form" class="flex-col gap-5">
+            <div class="form-section">
+              <div class="form-section-title">1. Business Profile</div>
               <div class="form-group">
-                <label class="form-label">Contact Number</label>
-                <input name="contact_number" class="input" placeholder="+63917..." />
+                <label class="form-label" for="nr-name">Restaurant Name <span class="req">*</span></label>
+                <input id="nr-name" name="restaurant_name" class="input" required maxlength="180" placeholder="e.g. Sunset Bay Grill" />
               </div>
               <div class="form-group">
-                <label class="form-label">Business Email</label>
-                <input name="email" type="email" class="input" placeholder="contact@restaurant.ph" />
+                <label class="form-label" for="nr-desc">Description</label>
+                <textarea id="nr-desc" name="description" class="textarea" placeholder="Describe your cuisine, specialties, and dining ambiance…"></textarea>
               </div>
-            </div>
-            <div class="form-group">
-              <label class="form-label">Street / Address Line <span class="req">*</span></label>
-              <input name="address_line" class="input" required placeholder="Sunset Boulevard" />
-            </div>
-            <div class="form-grid">
-              <div class="form-group">
-                <label class="form-label">Barangay</label>
-                <input name="barangay" class="input" placeholder="e.g. Dawo" />
-              </div>
-              <div class="form-group">
-                <label class="form-label">City <span class="req">*</span></label>
-                <input name="city" class="input" required value="Dapitan City" />
-              </div>
-              <div class="form-group">
-                <label class="form-label">Province <span class="req">*</span></label>
-                <input name="province" class="input" required value="Zamboanga del Norte" />
-              </div>
-            </div>
-
-            <div class="card" style="background:var(--color-surface-muted);">
-              <div class="card-body flex-col gap-3">
-                <h4 class="text-sm font-bold">Business Permit / Document Upload (Recommended)</h4>
-                <div class="form-grid">
-                  <div class="form-group">
-                    <label class="form-label">Document Type</label>
-                    <select name="document_type" class="select">
-                      <option value="MAYORS_PERMIT">Mayor's / Business Permit</option>
-                      <option value="DTI_REGISTRATION">DTI / SEC Registration</option>
-                      <option value="SANITARY_PERMIT">Sanitary Permit</option>
-                      <option value="BIR_COR">BIR Certificate of Registration</option>
-                    </select>
-                  </div>
-                  <div class="form-group">
-                    <label class="form-label">Permit File (PNG, JPG, WEBP, PDF)</label>
-                    <input id="new-rest-doc" type="file" accept="image/png,image/jpeg,image/webp,application/pdf" class="input" />
-                  </div>
+              <div class="form-grid">
+                <div class="form-group">
+                  <label class="form-label" for="nr-contact">Contact Number</label>
+                  <input id="nr-contact" name="contact_number" type="tel" class="input" placeholder="+63917..." />
                 </div>
-                <div id="new-rest-doc-preview"></div>
+                <div class="form-group">
+                  <label class="form-label" for="nr-email">Business Email</label>
+                  <input id="nr-email" name="email" type="email" class="input" placeholder="contact@restaurant.ph" />
+                </div>
               </div>
             </div>
 
-            <div id="new-rest-err"></div>
+            <div class="form-section">
+              <div class="form-section-title">2. Location in Dapitan City</div>
+              <div class="form-group">
+                <label class="form-label" for="nr-addr">Street / Address Line <span class="req">*</span></label>
+                <input id="nr-addr" name="address_line" class="input" required placeholder="Sunset Boulevard" />
+              </div>
+              <div class="form-grid">
+                <div class="form-group">
+                  <label class="form-label" for="nr-brgy">Barangay</label>
+                  <input id="nr-brgy" name="barangay" class="input" placeholder="e.g. Dawo" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="nr-city">City <span class="req">*</span></label>
+                  <input id="nr-city" name="city" class="input" required value="Dapitan City" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="nr-prov">Province <span class="req">*</span></label>
+                  <input id="nr-prov" name="province" class="input" required value="Zamboanga del Norte" />
+                </div>
+              </div>
+            </div>
+
+            <div class="form-section">
+              <div class="form-section-title">3. Business Permit / Registration Document (Recommended)</div>
+              <div class="card card-muted">
+                <div class="card-body flex-col gap-3">
+                  <div class="form-grid">
+                    <div class="form-group">
+                      <label class="form-label" for="nr-doc-type">Document Type</label>
+                      <select id="nr-doc-type" name="document_type" class="select">
+                        <option value="MAYORS_PERMIT">Mayor's / Business Permit</option>
+                        <option value="DTI_REGISTRATION">DTI / SEC Registration</option>
+                        <option value="SANITARY_PERMIT">Sanitary Permit</option>
+                        <option value="BIR_COR">BIR Certificate of Registration</option>
+                      </select>
+                    </div>
+                    <div class="form-group">
+                      <label class="form-label" for="new-rest-doc">Permit File (PNG, JPG, WEBP, PDF)</label>
+                      <div class="upload-box" style="padding:0.65rem;">
+                        <input id="new-rest-doc" type="file" accept="image/png,image/jpeg,image/webp,application/pdf" />
+                      </div>
+                    </div>
+                  </div>
+                  <div id="new-rest-doc-preview" class="flex-col gap-2"></div>
+                </div>
+              </div>
+            </div>
+
+            <div id="new-rest-err" aria-live="assertive"></div>
             <div class="flex justify-end gap-2">
               <button type="submit" class="btn btn-primary btn-lg" id="new-rest-submit">Submit Restaurant Application</button>
             </div>

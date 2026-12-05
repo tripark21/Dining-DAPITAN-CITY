@@ -1,15 +1,26 @@
 import { escapeHtml } from '../core/dom.js';
+import { icons } from '../core/icons.js';
 
-export function showToast(message, type = 'info', durationMs = 4200) {
+function getToastIcon(type) {
+  if (type === 'success') return icons.checkCircle;
+  if (type === 'danger') return icons.xCircle;
+  if (type === 'warning') return icons.alert;
+  return icons.info;
+}
+
+export function showToast(message, type = 'info', durationMs = 4500) {
   const root = document.getElementById('toast-root');
   if (!root) return;
 
   const toast = document.createElement('div');
   toast.className = `toast toast-${type}`;
-  toast.setAttribute('role', 'status');
+  toast.setAttribute('role', type === 'danger' ? 'alert' : 'status');
   toast.innerHTML = `
-    <span>${escapeHtml(message)}</span>
-    <button type="button" class="btn btn-ghost btn-sm" style="color:#fff;padding:2px 6px;" aria-label="Dismiss">&times;</button>
+    <div class="flex items-center gap-2 flex-1">
+      <span class="shrink-0">${getToastIcon(type)}</span>
+      <span>${escapeHtml(message)}</span>
+    </div>
+    <button type="button" class="btn btn-ghost btn-sm" style="color:#fff;padding:4px 6px;min-block-size:28px;" aria-label="Dismiss notification">${icons.close}</button>
   `;
 
   const dismiss = () => {

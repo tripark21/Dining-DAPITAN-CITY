@@ -3,11 +3,16 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DAPITAN DINE — Dapitan City Restaurant Reservations & Food Ordering</title>
+  <meta name="theme-color" content="#143c30" />
+  <meta
+    name="description"
+    content="DAPITAN DINE — Discover participating restaurants in Dapitan City, reserve your exact table, and order pickup, delivery, or dine-in meals."
+  />
+  <title>DAPITAN DINE — Dapitan City Restaurant Reservations &amp; Food Ordering</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Playfair+Display:wght@600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
     rel="stylesheet"
   />
   <link rel="stylesheet" href="/styles/tokens.css" />
@@ -17,14 +22,18 @@
   <script src="/config.js"></script>
 </head>
 <body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
   <div id="app" class="app-root">
-    <div class="boot-loader">
+    <div class="boot-loader" role="status" aria-label="Loading DAPITAN DINE">
+      <div class="boot-mark" aria-hidden="true">D</div>
       <div class="spinner" aria-hidden="true"></div>
-      <p>Loading DAPITAN DINE…</p>
+      <p class="text-sm text-secondary">Loading DAPITAN DINE…</p>
     </div>
   </div>
-  <div id="modal-root" aria-live="polite"></div>
-  <div id="drawer-root" aria-live="polite"></div>
+
+  <div id="modal-root"></div>
+  <div id="drawer-root"></div>
   <div id="toast-root" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
   <script type="module" src="/js/main.js"></script>

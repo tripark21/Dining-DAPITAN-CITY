@@ -8,6 +8,7 @@ import {
   renderAdminAuditLogsPage,
   renderAdminDashboardPage,
   renderAdminInterventionsPage,
+  renderAdminNotificationsPage,
   renderAdminRestaurantsPage,
   renderAdminUsersPage,
   renderAdminVerificationsPage,
@@ -18,11 +19,16 @@ import {
   renderRegisterPage,
   renderUnauthorizedPage,
 } from './pages/authPages.js';
-import { renderCustomerDashboard, renderDiscoveryPage } from './pages/customerHome.js';
+import {
+  renderCustomerDashboard,
+  renderDiscoveryPage,
+  renderLandingHomePage,
+} from './pages/customerHome.js';
 import { renderRestaurantDetailPage } from './pages/customerRestaurant.js';
 import { renderCustomerTransactionsPage } from './pages/customerTransactions.js';
 import { renderCustomerVerificationPage } from './pages/customerVerification.js';
 import {
+  renderRestaurantDeliveryPage,
   renderRestaurantHoursPage,
   renderRestaurantMenuPage,
   renderRestaurantPaymentMethodsPage,
@@ -60,11 +66,20 @@ function route() {
   closeModal();
   closeDrawer();
 
-  const rawHash = window.location.hash || '#/restaurants';
+  if (store.state.user) {
+    notificationService.refreshUnreadCount();
+  }
+
+  const rawHash = window.location.hash || '#/';
   const hash = rawHash.split('?')[0];
 
-  // Public routes
-  if (hash === '' || hash === '#' || hash === '#/' || hash === '#/restaurants') {
+  // Public landing & restaurant discovery
+  if (hash === '' || hash === '#' || hash === '#/') {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    return renderLandingHomePage(appRoot);
+  }
+  if (hash === '#/restaurants') {
+    window.scrollTo({ top: 0, behavior: 'auto' });
     return renderDiscoveryPage(appRoot);
   }
   if (hash === '#/login') {
@@ -87,6 +102,7 @@ function route() {
   // Dedicated restaurant page: #/restaurants/:id
   const restMatch = hash.match(/^#\/restaurants\/([0-9a-fA-F-]{36})$/);
   if (restMatch) {
+    window.scrollTo({ top: 0, behavior: 'auto' });
     return renderRestaurantDetailPage(appRoot, restMatch[1]);
   }
 
@@ -105,9 +121,21 @@ function route() {
     if (!requireAuth(['CUSTOMER'])) return;
     return renderCustomerVerificationPage(appRoot);
   }
-  if (hash === '#/customer/transactions') {
+  if (hash === '#/customer/transactions' || hash === '#/customer/reservations') {
     if (!requireAuth(['CUSTOMER'])) return;
-    return renderCustomerTransactionsPage(appRoot);
+    return renderCustomerTransactionsPage(appRoot, 'reservations');
+  }
+  if (hash === '#/customer/orders') {
+    if (!requireAuth(['CUSTOMER'])) return;
+    return renderCustomerTransactionsPage(appRoot, 'orders');
+  }
+  if (hash === '#/customer/payments') {
+    if (!requireAuth(['CUSTOMER'])) return;
+    return renderCustomerTransactionsPage(appRoot, 'payments');
+  }
+  if (hash === '#/customer/addresses') {
+    if (!requireAuth(['CUSTOMER'])) return;
+    return renderCustomerTransactionsPage(appRoot, 'addresses');
   }
 
   // Owner-only restaurant onboarding
@@ -127,7 +155,15 @@ function route() {
     };
     if (!requireAuth(roleMap[roleSeg])) return;
 
-    const ownerManagerOnly = ['tables', 'hours', 'profile', 'payment-methods', 'staff', 'reports'];
+    const ownerManagerOnly = [
+      'tables',
+      'hours',
+      'profile',
+      'payment-methods',
+      'staff',
+      'delivery',
+      'reports',
+    ];
     if (roleSeg === 'staff' && ownerManagerOnly.includes(section)) {
       return renderUnauthorizedPage(appRoot, ['RESTAURANT_OWNER', 'RESTAURANT_MANAGER']);
     }
@@ -147,6 +183,8 @@ function route() {
         return renderRestaurantTablesPage(appRoot);
       case 'hours':
         return renderRestaurantHoursPage(appRoot);
+      case 'delivery':
+        return renderRestaurantDeliveryPage(appRoot);
       case 'profile':
         return renderRestaurantProfilePage(appRoot);
       case 'payment-methods':
@@ -176,16 +214,18 @@ function route() {
         return renderAdminInterventionsPage(appRoot);
       case '#/admin/audit-logs':
         return renderAdminAuditLogsPage(appRoot);
+      case '#/admin/notifications':
+        return renderAdminNotificationsPage(appRoot);
       default:
         return renderAdminDashboardPage(appRoot);
     }
   }
 
-  // Fallback to discovery
-  window.location.hash = '#/restaurants';
+  // Fallback to landing homepage
+  window.location.hash = '#/';
 }
 
-// Keep navbar cart & notification counts live without disrupting open forms
+// Keep navbar cart & notification badges synchronized live without disrupting open forms
 store.subscribe(() => {
   const cartBtn = document.querySelector('[data-open-cart]');
   if (cartBtn) {
@@ -224,6 +264,11 @@ async function bootstrap() {
   if (store.state.user) {
     await notificationService.refreshUnreadCount();
   }
+  setInterval(() => {
+    if (store.state.user && document.visibilityState === 'visible') {
+      notificationService.refreshUnreadCount();
+    }
+  }, 30000);
   window.addEventListener('hashchange', route);
   route();
 }

@@ -1,7 +1,11 @@
 import dotenv from 'dotenv';
+import fs from 'fs';
 import path from 'path';
 
 dotenv.config({ path: path.resolve(process.cwd(), '.env') });
+
+export type DbPoolMode = 'direct' | 'session' | 'transaction';
+export type StorageDriver = 'local' | 'supabase';
 
 function parseBoolean(val: string | undefined, defaultValue: boolean): boolean {
   if (val === undefined || val === '') return defaultValue;
@@ -28,16 +32,78 @@ function parseList(val: string | undefined, defaultList: string[]): string[] {
     .filter((item) => item.length > 0);
 }
 
+function detectDbSsl(databaseUrl: string, explicitVal: string | undefined): boolean {
+  if (explicitVal !== undefined && explicitVal.trim() !== '') {
+    return parseBoolean(explicitVal, false);
+  }
+  return /supabase\.(co|com)|sslmode=require/i.test(databaseUrl);
+}
+
+function detectDbPoolMode(databaseUrl: string, explicitVal: string | undefined): DbPoolMode {
+  const normalized = (explicitVal ?? 'auto').trim().toLowerCase();
+  if (normalized === 'direct' || normalized === 'session' || normalized === 'transaction') {
+    return normalized;
+  }
+  try {
+    const parsed = new URL(databaseUrl);
+    if (parsed.port === '6543') return 'transaction';
+    if (parsed.hostname.includes('pooler.supabase.com')) return 'session';
+  } catch {
+    // Fallback to direct if DATABASE_URL cannot be parsed
+  }
+  return 'direct';
+}
+
+function loadOptionalCaCert(rawVal: string | undefined): string | undefined {
+  if (!rawVal || rawVal.trim() === '') return undefined;
+  const trimmed = rawVal.trim();
+  if (trimmed.includes('BEGIN CERTIFICATE')) {
+    return trimmed.replace(/\\n/g, '\n');
+  }
+  const certPath = path.resolve(process.cwd(), trimmed);
+  if (fs.existsSync(certPath)) {
+    return fs.readFileSync(certPath, 'utf-8');
+  }
+  return undefined;
+}
+
+function detectStorageDriver(
+  explicitVal: string | undefined,
+  supabaseUrl: string,
+  supabaseSecretKey: string
+): StorageDriver {
+  const normalized = (explicitVal ?? '').trim().toLowerCase();
+  if (normalized === 'local' || normalized === 'supabase') {
+    return normalized;
+  }
+  return supabaseUrl && supabaseSecretKey ? 'supabase' : 'local';
+}
+
+const databaseUrl =
+  process.env.DATABASE_URL ?? 'postgresql://postgres:postgres@localhost:5432/dapitan_dine';
+const supabaseUrl = (process.env.SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
+const supabaseSecretKey = (
+  process.env.SUPABASE_SECRET_KEY ??
+  process.env.SUPABASE_SERVICE_ROLE_KEY ??
+  ''
+).trim();
+
 export const env = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port: parseIntStrict(process.env.PORT, 4000),
   corsOrigin: process.env.CORS_ORIGIN ?? '*',
 
-  databaseUrl:
-    process.env.DATABASE_URL ??
-    'postgresql://postgres:postgres@localhost:5432/dapitan_dine',
-  dbPoolMax: parseIntStrict(process.env.DB_POOL_MAX, 20),
-  dbSsl: parseBoolean(process.env.DB_SSL, false),
+  databaseUrl,
+  dbPoolMax: parseIntStrict(process.env.DB_POOL_MAX, 15),
+  dbSsl: detectDbSsl(databaseUrl, process.env.DB_SSL),
+  dbPoolMode: detectDbPoolMode(databaseUrl, process.env.DB_POOL_MODE),
+  dbCaCert: loadOptionalCaCert(process.env.DB_CA_CERT),
+
+  supabase: {
+    url: supabaseUrl,
+    secretKey: supabaseSecretKey,
+    storageBucket: (process.env.SUPABASE_STORAGE_BUCKET ?? 'dapitan-dine-private').trim(),
+  },
 
   jwtAccessSecret:
     process.env.JWT_ACCESS_SECRET ??
@@ -49,6 +115,7 @@ export const env = {
   jwtRefreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN ?? '7d',
   bcryptRounds: parseIntStrict(process.env.BCRYPT_ROUNDS, 12),
 
+  storageDriver: detectStorageDriver(process.env.STORAGE_DRIVER, supabaseUrl, supabaseSecretKey),
   storageRoot: path.resolve(process.cwd(), process.env.STORAGE_ROOT ?? './storage'),
   maxUploadSizeBytes: parseIntStrict(process.env.MAX_UPLOAD_SIZE_MB, 10) * 1024 * 1024,
 
@@ -86,18 +153,30 @@ export const env = {
 };
 
 export function validateProductionEnv(): void {
+  if (env.storageDriver === 'supabase') {
+    if (!env.supabase.url || !env.supabase.secretKey) {
+      throw new Error(
+        'STORAGE_DRIVER=supabase requires SUPABASE_URL and SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY).'
+      );
+    }
+  }
+
   if (env.nodeEnv === 'production') {
     if (
       env.jwtAccessSecret.includes('change-in-production') ||
       env.jwtAccessSecret.length < 32
     ) {
-      throw new Error('JWT_ACCESS_SECRET must be set to a strong secret (>=32 chars) in production.');
+      throw new Error(
+        'JWT_ACCESS_SECRET must be set to a strong secret (>=32 chars) in production.'
+      );
     }
     if (
       env.jwtRefreshSecret.includes('change-in-production') ||
       env.jwtRefreshSecret.length < 32
     ) {
-      throw new Error('JWT_REFRESH_SECRET must be set to a strong secret (>=32 chars) in production.');
+      throw new Error(
+        'JWT_REFRESH_SECRET must be set to a strong secret (>=32 chars) in production.'
+      );
     }
   }
 }

@@ -2,9 +2,37 @@
 
 Production-ready TypeScript + Express + PostgreSQL (`pg`) REST API built specifically for the `dapitan_dine` PostgreSQL 14+ schema (`DAPITAN_DINE_UPDATED_DATABASE_SCHEMA.sql`).
 
+## MVC Architecture
+
+The backend follows a layered **Model–View–Controller (MVC)** structure under `src/`:
+
+```text
+src/
+├── app.ts                 # Express app setup, security middleware, /api/v1 mount
+├── server.ts              # Bootstrap, DB readiness check, graceful shutdown
+├── config/                # Environment parsing & configurable business policies
+├── db/                    # PostgreSQL pool & transactional session helpers
+├── middleware/            # Auth, RBAC, Multer upload, and error middleware
+├── routes/                # Declarative Express routers mapping paths to controllers
+│   └── index.ts           # Central /api/v1 router registry
+├── controllers/           # HTTP request orchestration, authz & domain workflows
+├── models/                # PostgreSQL queries, views, row locks & stored procedures
+├── views/                 # JSON response presenters, numeric coercion & redaction
+├── validators/            # Zod schemas for request bodies and query parameters
+├── services/              # Cross-cutting services (JWT/bcrypt, storage, notifications)
+├── types/                 # Shared TypeScript domain types & Express augmentations
+├── utils/                 # AppError, asyncHandler, pgError mapper, validation helpers
+└── scripts/               # Standalone schema init and admin seeding scripts
+```
+
+- **Routes (`src/routes/`)**: Thin route declarations binding middleware (`authenticate`, `requireRole`, `requireRestaurantMember`, `upload*`) to controller handlers.
+- **Controllers (`src/controllers/`)**: Parse/validate inputs via `src/validators/`, enforce workflow rules and transaction boundaries, invoke Models and Services, and emit HTTP responses formatted by Views.
+- **Models (`src/models/`)**: Encapsulate all PostgreSQL queries, `FOR UPDATE` locks, SQL views, and stored procedure calls with zero Express coupling.
+- **Views (`src/views/`)**: Format REST JSON responses, attach media/download URLs, coerce PostgreSQL numeric strings, redact sensitive fields in audit logs, and standardize pagination and error envelopes.
+
 ## Core Architecture & Guarantees
 
-- **Direct PostgreSQL Integration**: Uses `pg` with `SET LOCAL search_path TO dapitan_dine, public` and `SELECT set_config('app.user_id', $1, true)` inside every transactional write so all triggers (`fn_audit_row_change`, `fn_log_*_status`, `fn_guard_*_cancellation`, `fn_snapshot_order_item`, `fn_recalculate_order_totals`) and functions (`fn_current_user_id`, `fn_is_restaurant_member`, `fn_table_is_available`, `fn_restaurant_average_rating`, `fn_food_average_rating`) work accurately under connection pooling.
+- **Direct PostgreSQL & Supabase Supavisor Integration**: Uses `pg` with SSL support and `SET LOCAL search_path TO dapitan_dine, public, extensions` + `SELECT set_config('app.user_id', $1, true)` inside every transactional write, and safe `search_path` management across Direct, Supavisor Session Pooler (`:5432`), and Supavisor Transaction Pooler (`:6543`) without unsupported startup `options`. All triggers (`fn_audit_row_change`, `fn_log_*_status`, `fn_guard_*_cancellation`, `fn_snapshot_order_item`, `fn_recalculate_order_totals`) and functions (`fn_current_user_id`, `fn_is_restaurant_member`, `fn_table_is_available`, `fn_restaurant_average_rating`, `fn_food_average_rating`) work accurately under connection pooling.
 - **Stored Procedures Used Directly**:
   - `sp_create_reservation`
   - `sp_customer_cancel_reservation`
@@ -12,8 +40,21 @@ Production-ready TypeScript + Express + PostgreSQL (`pg`) REST API built specifi
   - `sp_customer_cancel_order`
   - `sp_review_payment_proof`
   - `sp_admin_emergency_cancel`
-- **Public & Reporting Views**: Uses `vw_public_restaurants`, `vw_public_menu_items`, `vw_restaurant_reservations`, `vw_restaurant_orders`, and `vw_restaurant_payment_summary`.
-- **Private Object/File Storage**: Identity documents, business permits, payment proofs, QR codes, and images are stored outside any webroot under `STORAGE_ROOT` with UUID-based opaque storage keys; only `storage_key` is stored in PostgreSQL and downloads enforce strict RBAC and ownership checks.
+- **Public & Reporting Views**: Uses `vw_public_restaurants`, `vw_public_menu_items`, `vw_restaurant_reservations`, `vw_restaurant_orders`, and `vw_restaurant_payment_summary` (all configured with `security_invoker = true`).
+- **Private Object/File Storage (Supabase Storage or Local Disk)**: Identity documents, business permits, payment proofs, QR codes, and images are stored with UUID-based opaque storage keys in either a private **Supabase Storage** bucket (`STORAGE_DRIVER=supabase`, `SUPABASE_STORAGE_BUCKET=dapitan-dine-private`) or local disk (`STORAGE_DRIVER=local`, `STORAGE_ROOT`); only `storage_key` is stored in PostgreSQL and all downloads flow through the Express REST API enforcing strict RBAC and ownership checks.
+
+## Supabase Setup
+
+1. Use `.env.supabase.example` as a template for `backend/.env`:
+   - Set `DATABASE_URL` to your Supabase **Session Pooler (`:5432`, IPv4 — recommended for persistent Express servers)** or **Transaction Pooler (`:6543`, IPv4)** URI from **Supabase Dashboard → Connect**.
+   - Set `DB_SSL=true` and `DB_POOL_MODE=auto` (auto-detects `:6543` transaction mode vs `:5432` session mode).
+   - Set `SUPABASE_URL`, `SUPABASE_SECRET_KEY` (server-side `sb_secret_...` key; never expose to browsers), `SUPABASE_STORAGE_BUCKET=dapitan-dine-private`, and `STORAGE_DRIVER=supabase`.
+2. Schema migrations live in `DAPITAN_DINE_UPDATED_DATABASE_SCHEMA.sql` (root) and `backend/supabase/migrations/` (including `btree_gist` in `extensions`, immutable function `search_path`, `security_invoker` views, RLS + private schema revocation for `anon`/`authenticated`, and the private Storage bucket).
+3. Seed the initial `SYSTEM_ADMIN` account once `DATABASE_URL` points to Supabase:
+   ```bash
+   npm run build
+   npm run db:seed-admin
+   ```
 - **Configurable Business Policies**: Reservation duration bounds, advance-booking window, pending expiry timeout, operating-hour enforcement, delivery coverage, and default delivery fee are all configurable via environment variables (see `.env.example`) and exposed at `GET /api/v1/policies`.
 
 ## Quick Start

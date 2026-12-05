@@ -10,9 +10,11 @@
     "typecheck": "tsc --noEmit",
     "db:init": "node dist/scripts/db-init.js",
     "db:seed-admin": "node dist/scripts/seed-admin.js",
+    "test:unit": "vitest run tests/mvc.unit.test.ts",
     "test": "npm run build && node --test tests/e2e.test.mjs"
   },
   "dependencies": {
+    "@supabase/supabase-js": "2.120.0",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",

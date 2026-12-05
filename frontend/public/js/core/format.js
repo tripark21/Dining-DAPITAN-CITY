@@ -39,6 +39,18 @@ export function formatDateTime(iso) {
   }).format(d);
 }
 
+export function formatDateShort(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return new Intl.DateTimeFormat('en-PH', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  }).format(d);
+}
+
 export function formatTimeShort(pgTime) {
   if (!pgTime) return '';
   const [hStr, mStr] = String(pgTime).split(':');
@@ -49,21 +61,61 @@ export function formatTimeShort(pgTime) {
   return `${h12}:${String(m).padStart(2, '0')} ${suffix}`;
 }
 
-export function getStatusBadgeClass(status) {
+export function getStatusCategory(status) {
   const s = String(status || '').toUpperCase();
-  if (['APPROVED', 'CONFIRMED', 'COMPLETED', 'VERIFIED', 'CASH_RECEIVED', 'DELIVERED', 'VISIBLE', 'ACTIVE'].includes(s)) {
-    return 'badge-success';
+  if (
+    [
+      'APPROVED',
+      'CONFIRMED',
+      'COMPLETED',
+      'VERIFIED',
+      'CASH_RECEIVED',
+      'DELIVERED',
+      'VISIBLE',
+      'ACTIVE',
+      'AVAILABLE',
+    ].includes(s)
+  ) {
+    return 'success';
   }
-  if (['PENDING', 'AWAITING_VERIFICATION', 'PREPARING', 'ASSIGNED', 'PICKED_UP', 'UNDER_REVIEW', 'SUBMITTED', 'RESUBMISSION_REQUIRED'].includes(s)) {
-    return 'badge-warning';
+  if (
+    [
+      'PENDING',
+      'AWAITING_VERIFICATION',
+      'PREPARING',
+      'ASSIGNED',
+      'PICKED_UP',
+      'UNDER_REVIEW',
+      'SUBMITTED',
+      'RESUBMISSION_REQUIRED',
+      'UNPAID',
+    ].includes(s)
+  ) {
+    return 'warning';
   }
   if (['READY', 'OUT_FOR_DELIVERY', 'REACTIVATED'].includes(s)) {
-    return 'badge-info';
+    return 'info';
   }
-  if (['REJECTED', 'CANCELLED', 'SUSPENDED', 'NO_SHOW', 'FAILED', 'HIDDEN', 'INACTIVE'].includes(s)) {
-    return 'badge-danger';
+  if (
+    [
+      'REJECTED',
+      'CANCELLED',
+      'SUSPENDED',
+      'NO_SHOW',
+      'FAILED',
+      'HIDDEN',
+      'INACTIVE',
+      'UNAVAILABLE',
+      'REFUNDED',
+    ].includes(s)
+  ) {
+    return 'danger';
   }
-  return 'badge-neutral';
+  return 'neutral';
+}
+
+export function getStatusBadgeClass(status) {
+  return `badge-${getStatusCategory(status)}`;
 }
 
 export function getDefaultHomeForRole(role) {
@@ -81,6 +133,32 @@ export function getDefaultHomeForRole(role) {
     default:
       return '#/restaurants';
   }
+}
+
+export function getUserInitials(user) {
+  if (!user) return 'U';
+  const a = (user.first_name || '').trim().charAt(0);
+  const b = (user.last_name || '').trim().charAt(0);
+  return (a + b || 'U').toUpperCase();
+}
+
+export function getTodayOperatingSummary(operatingHours = []) {
+  if (!Array.isArray(operatingHours) || operatingHours.length === 0) {
+    return null;
+  }
+  const nowManila = new Date(
+    new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' })
+  );
+  const dow = nowManila.getDay();
+  const today = operatingHours.find((h) => Number(h.day_of_week) === dow);
+  if (!today) return null;
+  if (today.is_closed) {
+    return { isClosed: true, label: `Closed today (${DAY_NAMES[dow]})` };
+  }
+  return {
+    isClosed: false,
+    label: `Today: ${formatTimeShort(today.opens_at)} – ${formatTimeShort(today.closes_at)}`,
+  };
 }
 
 export function toManilaIso(dateStr, timeStr) {

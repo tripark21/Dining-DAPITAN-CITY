@@ -1,8 +1,10 @@
 import crypto from 'crypto';
+import { Response } from 'express';
 import fsp from 'fs/promises';
 import path from 'path';
 import { env } from '../config/env';
 import { AppError } from '../utils/errors';
+import { getSupabaseAdminClient } from './supabase.service';
 
 export type StorageCategory =
   | 'identity-documents'
@@ -21,11 +23,24 @@ const MIME_TO_EXT: Record<string, string> = {
   'application/pdf': '.pdf',
 };
 
+const EXT_TO_MIME: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.pdf': 'application/pdf',
+};
+
 export interface StoredFileResult {
   storageKey: string;
   originalFilename: string;
   mimeType: string;
   fileSizeBytes: number;
+}
+
+export interface SendPrivateFileOptions {
+  mimeType?: string | null;
+  privateCache?: boolean;
 }
 
 export function verifyFileSignature(buffer: Buffer, mimeType: string): boolean {
@@ -59,7 +74,7 @@ export function verifyFileSignature(buffer: Buffer, mimeType: string): boolean {
   }
 }
 
-function resolveSafePath(storageKey: string): string {
+export function normalizeStorageKey(storageKey: string): string {
   const normalized = storageKey.replace(/\\/g, '/');
   if (
     !normalized ||
@@ -69,13 +84,23 @@ function resolveSafePath(storageKey: string): string {
   ) {
     throw new AppError(400, 'Invalid storage key.', 'INVALID_STORAGE_KEY');
   }
+  return normalized;
+}
 
+function resolveSafePath(storageKey: string): string {
+  const normalized = normalizeStorageKey(storageKey);
   const root = path.resolve(env.storageRoot);
   const fullPath = path.resolve(root, normalized);
   if (!fullPath.startsWith(root + path.sep)) {
     throw new AppError(400, 'Storage key escapes private storage root.', 'INVALID_STORAGE_KEY');
   }
   return fullPath;
+}
+
+function inferMimeType(storageKey: string, explicitMimeType?: string | null): string | null {
+  if (explicitMimeType) return explicitMimeType;
+  const ext = path.extname(storageKey).toLowerCase();
+  return EXT_TO_MIME[ext] ?? null;
 }
 
 export async function savePrivateFile(
@@ -100,10 +125,28 @@ export async function savePrivateFile(
   }
 
   const storageKey = `${category}/${crypto.randomUUID()}${ext}`;
-  const fullPath = resolveSafePath(storageKey);
 
-  await fsp.mkdir(path.dirname(fullPath), { recursive: true });
-  await fsp.writeFile(fullPath, file.buffer);
+  if (env.storageDriver === 'supabase') {
+    const supabase = getSupabaseAdminClient();
+    const { error } = await supabase.storage
+      .from(env.supabase.storageBucket)
+      .upload(storageKey, file.buffer, {
+        contentType: file.mimetype,
+        upsert: false,
+      });
+
+    if (error) {
+      throw new AppError(
+        502,
+        `Failed to upload file to Supabase Storage: ${error.message}`,
+        'STORAGE_UPLOAD_FAILED'
+      );
+    }
+  } else {
+    const fullPath = resolveSafePath(storageKey);
+    await fsp.mkdir(path.dirname(fullPath), { recursive: true });
+    await fsp.writeFile(fullPath, file.buffer);
+  }
 
   return {
     storageKey,
@@ -123,9 +166,75 @@ export async function resolvePrivateFilePath(storageKey: string): Promise<string
   }
 }
 
+export async function downloadPrivateFileBuffer(
+  storageKey: string
+): Promise<{ buffer: Buffer; mimeType: string | null }> {
+  const normalizedKey = normalizeStorageKey(storageKey);
+
+  if (env.storageDriver === 'supabase') {
+    const supabase = getSupabaseAdminClient();
+    const { data, error } = await supabase.storage
+      .from(env.supabase.storageBucket)
+      .download(normalizedKey);
+
+    if (error || !data) {
+      throw new AppError(404, 'Stored file not found.', 'FILE_NOT_FOUND');
+    }
+
+    const arrayBuffer = await data.arrayBuffer();
+    return {
+      buffer: Buffer.from(arrayBuffer),
+      mimeType: data.type || inferMimeType(normalizedKey),
+    };
+  }
+
+  const filePath = await resolvePrivateFilePath(normalizedKey);
+  const buffer = await fsp.readFile(filePath);
+  return {
+    buffer,
+    mimeType: inferMimeType(normalizedKey),
+  };
+}
+
+export async function sendPrivateFile(
+  res: Response,
+  storageKey: string,
+  options: SendPrivateFileOptions = {}
+): Promise<void> {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (options.privateCache) {
+    res.setHeader('Cache-Control', 'private, no-store');
+  }
+
+  if (env.storageDriver === 'supabase') {
+    const { buffer, mimeType } = await downloadPrivateFileBuffer(storageKey);
+    const contentType = inferMimeType(storageKey, options.mimeType ?? mimeType);
+    if (contentType) {
+      res.setHeader('Content-Type', contentType);
+    }
+    res.setHeader('Content-Length', String(buffer.length));
+    res.send(buffer);
+    return;
+  }
+
+  const filePath = await resolvePrivateFilePath(storageKey);
+  const contentType = inferMimeType(storageKey, options.mimeType);
+  if (contentType) {
+    res.setHeader('Content-Type', contentType);
+  }
+  res.sendFile(filePath);
+}
+
 export async function deletePrivateFileQuietly(storageKey: string): Promise<void> {
   try {
-    const fullPath = resolveSafePath(storageKey);
+    const normalizedKey = normalizeStorageKey(storageKey);
+    if (env.storageDriver === 'supabase') {
+      const supabase = getSupabaseAdminClient();
+      await supabase.storage.from(env.supabase.storageBucket).remove([normalizedKey]);
+      return;
+    }
+
+    const fullPath = resolveSafePath(normalizedKey);
     await fsp.unlink(fullPath);
   } catch {
     // Ignore missing files during rollback cleanup

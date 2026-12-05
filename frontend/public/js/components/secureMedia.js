@@ -3,7 +3,7 @@ import { escapeHtml } from '../core/dom.js';
 
 export function secureImageTag(apiPath, alt = '', extraClass = '') {
   if (!apiPath) return '';
-  return `<img data-secure-src="${escapeHtml(apiPath)}" alt="${escapeHtml(alt)}" class="${escapeHtml(extraClass)}" loading="lazy" />`;
+  return `<img data-secure-src="${escapeHtml(apiPath)}" alt="${escapeHtml(alt)}" class="${escapeHtml(extraClass)}" loading="lazy" decoding="async" />`;
 }
 
 export function hydrateSecureImages(root = document) {
@@ -33,7 +33,7 @@ export function bindFilePreview(fileInput, previewEl) {
     if (file.type.startsWith('image/')) {
       const url = URL.createObjectURL(file);
       previewEl.innerHTML = `
-        <img src="${url}" alt="Selected preview" class="upload-preview" />
+        <img src="${url}" alt="Selected file preview" class="upload-preview" />
         <span class="text-xs text-muted">${escapeHtml(file.name)} (${sizeKb} KB)</span>
       `;
     } else {

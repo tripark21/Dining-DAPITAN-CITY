@@ -1,44 +1,87 @@
 :root {
-  /* Brand Palette — Deep Forest Green, Warm Cream, Muted Gold, Charcoal */
-  --color-primary: #164234;
-  --color-primary-hover: #0f3126;
-  --color-primary-soft: #e7f1ed;
-  --color-primary-border: #b8d6ca;
+  /* ------------------------------------------------------------------
+     DAPITAN DINE Design System Tokens
+     Aesthetic: Deep Forest Green, Warm Cream, Charcoal, Muted Gold,
+                Soft Sage, Selective Terracotta, Slate Executive Admin
+  ------------------------------------------------------------------ */
 
-  --color-accent: #c67d30;
-  --color-accent-hover: #a96620;
-  --color-accent-soft: #fdf4e7;
+  /* Brand & Primary */
+  --color-primary: #143c30;
+  --color-primary-hover: #0d2b22;
+  --color-primary-deep: #0b241c;
+  --color-primary-soft: #eaf2ee;
+  --color-primary-border: #bfd6ca;
 
-  --color-admin: #1f2e3d;
+  /* Supporting Botanical & Hospitality Accents */
+  --color-sage: #5b7e6d;
+  --color-sage-soft: #eef4f1;
+  --color-accent: #b87324;
+  --color-accent-hover: #995d19;
+  --color-accent-soft: #fdf3e4;
+  --color-accent-border: #f0cfa0;
+  --color-terracotta: #b84a32;
+  --color-terracotta-hover: #963925;
+  --color-terracotta-soft: #fbece8;
+  --color-terracotta-border: #eabcb2;
+
+  /* System Administrator Executive Theme */
+  --color-admin: #15212d;
+  --color-admin-elevated: #1e2e3e;
+  --color-admin-accent: #2d5a88;
   --color-admin-soft: #edf2f7;
+  --color-admin-border: #cbd6e2;
 
-  /* Neutrals */
-  --color-bg: #faf7f2;
-  --color-bg-subtle: #f2ece2;
+  /* Neutrals & Surfaces */
+  --color-bg: #f8f5ee;
+  --color-bg-workspace: #f5f3ee;
+  --color-bg-subtle: #efeae0;
   --color-surface: #ffffff;
-  --color-surface-muted: #f8f5ef;
-  --color-border: #e5ded3;
-  --color-border-strong: #d3c9b9;
+  --color-surface-muted: #fbf9f5;
+  --color-surface-hover: #f7f4ed;
+  --color-border: #e4ddd0;
+  --color-border-strong: #c9bfb0;
 
-  --color-text: #1f2421;
-  --color-text-secondary: #515e57;
-  --color-text-muted: #78857d;
+  /* Ink & Text (WCAG AA compliant on cream & white surfaces) */
+  --color-text: #181e1b;
+  --color-text-secondary: #48544d;
+  --color-text-muted: #5e6a63;
 
   /* Semantic Status Colors */
-  --color-success: #157a52;
-  --color-success-bg: #e7f6ef;
-  --color-warning: #b45309;
+  --color-success: #146c46;
+  --color-success-bg: #e6f5ee;
+  --color-success-border: #b4e1cb;
+
+  --color-warning: #9a4b08;
   --color-warning-bg: #fef3e2;
-  --color-danger: #b42318;
+  --color-warning-border: #f4cf96;
+
+  --color-danger: #b0251c;
+  --color-danger-hover: #8e1c15;
   --color-danger-bg: #fdecec;
+  --color-danger-border: #f2beb9;
+
   --color-info: #1d4ed8;
   --color-info-bg: #ebf2fe;
-  --color-neutral-bg: #eef1ef;
+  --color-info-border: #bcd4fc;
 
-  /* Typography */
+  --color-neutral-bg: #eeede9;
+  --color-neutral-border: #d8d4cb;
+
+  /* Typography Families */
   --font-display: 'Playfair Display', Georgia, 'Times New Roman', serif;
-  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-mono: 'Consolas', 'Courier New', monospace;
+  --font-heading: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Code', 'Consolas', 'Courier New', monospace;
+
+  /* Typography Scale */
+  --text-xs: 0.78rem;
+  --text-sm: 0.875rem;
+  --text-base: 0.96875rem;
+  --text-md: 1.05rem;
+  --text-lg: 1.2rem;
+  --text-xl: 1.45rem;
+  --text-2xl: 1.85rem;
+  --text-3xl: clamp(2.1rem, 4vw, 3.15rem);
 
   /* Spacing Scale */
   --space-1: 0.25rem;
@@ -47,26 +90,47 @@
   --space-4: 1rem;
   --space-5: 1.25rem;
   --space-6: 1.5rem;
+  --space-7: 1.75rem;
   --space-8: 2rem;
   --space-10: 2.5rem;
   --space-12: 3rem;
+  --space-16: 4rem;
 
-  /* Radii */
+  /* Radii Scale (restrained, intentional) */
+  --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
-  --radius-xl: 20px;
+  --radius-xl: 18px;
   --radius-full: 9999px;
 
-  /* Shadows */
-  --shadow-xs: 0 1px 2px rgba(22, 66, 52, 0.05);
-  --shadow-sm: 0 2px 8px rgba(22, 66, 52, 0.06);
-  --shadow-md: 0 8px 24px rgba(22, 66, 52, 0.09);
-  --shadow-lg: 0 18px 44px rgba(15, 34, 28, 0.16);
+  /* Elevation / Shadows (subtle & layered) */
+  --shadow-xs: 0 1px 2px rgba(20, 44, 35, 0.05);
+  --shadow-sm: 0 2px 6px rgba(20, 44, 35, 0.06), 0 1px 2px rgba(20, 44, 35, 0.04);
+  --shadow-md: 0 8px 22px rgba(17, 36, 29, 0.09), 0 2px 6px rgba(17, 36, 29, 0.04);
+  --shadow-lg: 0 20px 48px rgba(13, 28, 22, 0.18), 0 4px 12px rgba(13, 28, 22, 0.08);
+  --focus-ring: 0 0 0 3px rgba(184, 115, 36, 0.28);
 
-  /* Layout */
+  /* Layout Dimensions */
   --topbar-height: 68px;
-  --sidebar-width: 264px;
-  --container-max: 1240px;
-  --transition: 160ms ease;
+  --sidebar-width: 268px;
+  --sidebar-collapsed-width: 74px;
+  --container-max: 1260px;
+  --workspace-max: 1380px;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-fast: 140ms;
+  --duration-base: 180ms;
+  --duration-slow: 260ms;
+  --transition: 160ms var(--ease-out);
+
+  /* Z-index layers */
+  --z-sticky: 120;
+  --z-topbar: 200;
+  --z-dropdown: 260;
+  --z-sidebar-backdrop: 340;
+  --z-sidebar: 380;
+  --z-drawer: 900;
+  --z-toast: 1300;
 }
