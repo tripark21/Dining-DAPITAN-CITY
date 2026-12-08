@@ -2,7 +2,8 @@ import { fetchAuthorizedBlob } from '../core/apiClient.js';
 import { escapeHtml } from '../core/dom.js';
 import { icons } from '../core/icons.js';
 
-let activeDialog = null;
+const dialogStack = [];
+let modalSeq = 0;
 
 function bindLightDismissFallback(dialog) {
   if ('closedBy' in HTMLDialogElement.prototype) return;
@@ -21,17 +22,45 @@ function bindLightDismissFallback(dialog) {
   });
   dialog.addEventListener('pointerup', (e) => {
     if (pressedOutside && isOutside(e)) {
-      dialog.close();
+      dialog.close('cancel');
     }
     pressedOutside = false;
   });
 }
 
-export function closeModal() {
-  if (activeDialog && activeDialog.open) {
-    activeDialog.close();
+function detachDialog(dialog) {
+  const idx = dialogStack.indexOf(dialog);
+  if (idx !== -1) {
+    dialogStack.splice(idx, 1);
   }
-  activeDialog = null;
+  if (dialog.parentNode) {
+    dialog.parentNode.removeChild(dialog);
+  }
+}
+
+export function closeModal() {
+  const top = dialogStack[dialogStack.length - 1];
+  if (!top) return;
+  if (top.open) {
+    top.close('cancel');
+  } else if (!top.hasAttribute('open')) {
+    detachDialog(top);
+  }
+}
+
+export function closeAllModals() {
+  const copy = [...dialogStack];
+  dialogStack.length = 0;
+  for (const dialog of copy) {
+    try {
+      if (dialog.open) dialog.close('cancel');
+    } catch {
+      // ignore
+    }
+    if (dialog.parentNode) {
+      dialog.parentNode.removeChild(dialog);
+    }
+  }
   const root = document.getElementById('modal-root');
   if (root) root.innerHTML = '';
 }
@@ -42,50 +71,53 @@ export function openModal({
   footerHtml = '',
   size = '',
   lightDismiss = true,
+  stack = false,
   onMount = null,
   onClose = null,
 }) {
-  closeModal();
+  if (!stack) {
+    closeAllModals();
+  }
   const root = document.getElementById('modal-root');
   if (!root) return null;
 
+  modalSeq += 1;
+  const titleId = `dd-modal-title-${modalSeq}`;
   const sizeClass = size === 'lg' ? 'modal-lg' : size === 'sm' ? 'modal-sm' : '';
-  const closedByAttr = lightDismiss ? 'closedby="any"' : 'closedby="closerequest"';
 
-  root.innerHTML = `
-    <dialog class="dd-dialog ${sizeClass}" ${closedByAttr} aria-labelledby="dd-modal-title">
-      <div class="modal-header">
-        <h1 id="dd-modal-title" class="modal-title">${escapeHtml(title)}</h1>
-        <button type="button" class="btn btn-ghost btn-icon btn-sm" data-modal-close aria-label="Close dialog">${icons.close}</button>
-      </div>
-      <div class="modal-body">${bodyHtml}</div>
-      ${footerHtml ? `<div class="modal-footer">${footerHtml}</div>` : ''}
-    </dialog>
+  const dialog = document.createElement('dialog');
+  dialog.className = `dd-dialog ${sizeClass}`.trim();
+  dialog.setAttribute('closedby', lightDismiss ? 'any' : 'closerequest');
+  dialog.setAttribute('aria-labelledby', titleId);
+  dialog.innerHTML = `
+    <div class="modal-header">
+      <h1 id="${titleId}" class="modal-title">${escapeHtml(title)}</h1>
+      <button type="button" class="btn btn-ghost btn-icon btn-sm" data-modal-close aria-label="Close dialog">${icons.close}</button>
+    </div>
+    <div class="modal-body">${bodyHtml}</div>
+    ${footerHtml ? `<div class="modal-footer">${footerHtml}</div>` : ''}
   `;
 
-  const dialog = root.querySelector('dialog.dd-dialog');
-  if (!dialog) return null;
-  activeDialog = dialog;
+  root.appendChild(dialog);
+  dialogStack.push(dialog);
 
   if (lightDismiss) {
     bindLightDismissFallback(dialog);
   }
 
   dialog.querySelectorAll('[data-modal-close]').forEach((btn) => {
-    btn.addEventListener('click', () => dialog.close('cancel'));
+    btn.addEventListener('click', () => {
+      if (dialog.open) dialog.close('cancel');
+      else detachDialog(dialog);
+    });
   });
 
   dialog.addEventListener('close', () => {
     const rv = dialog.returnValue;
     dialog.returnValue = '';
-    if (activeDialog === dialog) {
-      activeDialog = null;
-    }
+    detachDialog(dialog);
     if (typeof onClose === 'function') {
       onClose(rv);
-    }
-    if (root.contains(dialog)) {
-      root.innerHTML = '';
     }
   });
 
@@ -120,6 +152,7 @@ export function confirmDialog({
       title,
       size: 'sm',
       lightDismiss: false,
+      stack: true,
       bodyHtml: `<p class="text-sm text-secondary" style="line-height:1.6;">${escapeHtml(message)}</p>`,
       footerHtml: `
         <button type="button" class="btn btn-secondary" data-confirm-no ${danger ? 'autofocus' : ''}>${escapeHtml(cancelLabel)}</button>
@@ -128,11 +161,11 @@ export function confirmDialog({
       onMount(el) {
         el.querySelector('[data-confirm-no]')?.addEventListener('click', () => {
           settle(false);
-          el.close('cancel');
+          if (el.open) el.close('cancel');
         });
         el.querySelector('[data-confirm-yes]')?.addEventListener('click', () => {
           settle(true);
-          el.close('confirm');
+          if (el.open) el.close('confirm');
         });
       },
       onClose() {
@@ -148,6 +181,7 @@ export async function openSecureDocumentModal({ title, downloadUrl, filename = '
   const dialog = openModal({
     title: title || 'Protected Document Preview',
     size: 'lg',
+    stack: true,
     bodyHtml: `
       <div class="state-box" data-doc-stage>
         <div class="spinner" aria-hidden="true"></div>

@@ -9,12 +9,14 @@ export interface AccessTokenPayload {
   sub: string;
   role: AccountRole;
   type: 'access';
+  tv?: number;
 }
 
 export interface RefreshTokenPayload {
   sub: string;
   role: AccountRole;
   type: 'refresh';
+  tv?: number;
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -29,15 +31,23 @@ export function hashSensitiveValue(value: string): string {
   return crypto.createHash('sha256').update(value.trim().toLowerCase()).digest('hex');
 }
 
-export function signAccessToken(userId: string, role: AccountRole): string {
-  const payload: AccessTokenPayload = { sub: userId, role, type: 'access' };
+export function signAccessToken(
+  userId: string,
+  role: AccountRole,
+  tokenVersion = 1
+): string {
+  const payload: AccessTokenPayload = { sub: userId, role, type: 'access', tv: tokenVersion };
   return jwt.sign(payload, env.jwtAccessSecret, {
     expiresIn: env.jwtAccessExpiresIn as SignOptions['expiresIn'],
   });
 }
 
-export function signRefreshToken(userId: string, role: AccountRole): string {
-  const payload: RefreshTokenPayload = { sub: userId, role, type: 'refresh' };
+export function signRefreshToken(
+  userId: string,
+  role: AccountRole,
+  tokenVersion = 1
+): string {
+  const payload: RefreshTokenPayload = { sub: userId, role, type: 'refresh', tv: tokenVersion };
   return jwt.sign(payload, env.jwtRefreshSecret, {
     expiresIn: env.jwtRefreshExpiresIn as SignOptions['expiresIn'],
   });

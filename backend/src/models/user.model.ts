@@ -12,6 +12,7 @@ export interface LoginUserRow {
   first_name: string;
   last_name: string;
   is_active: boolean;
+  token_version?: number;
 }
 
 export interface CreatedUserRow {
@@ -22,6 +23,7 @@ export interface CreatedUserRow {
   first_name: string;
   last_name: string;
   is_active: boolean;
+  token_version?: number;
   created_at: string;
 }
 
@@ -34,8 +36,9 @@ export const UserModel = {
       mobile_number: string | null;
       first_name: string;
       last_name: string;
+      token_version: number;
     }>(
-      `SELECT user_id, role, email, mobile_number, first_name, last_name
+      `SELECT user_id, role, email, mobile_number, first_name, last_name, token_version
        FROM users
        WHERE user_id = $1 AND is_active = true AND deleted_at IS NULL`,
       [userId]
@@ -51,14 +54,15 @@ export const UserModel = {
       mobileNumber: row.mobile_number,
       firstName: row.first_name,
       lastName: row.last_name,
+      tokenVersion: row.token_version ?? 1,
     };
   },
 
   async findActiveRoleById(
     userId: string
-  ): Promise<{ user_id: string; role: AccountRole } | null> {
-    const res = await query<{ user_id: string; role: AccountRole }>(
-      `SELECT user_id, role FROM users
+  ): Promise<{ user_id: string; role: AccountRole; token_version?: number } | null> {
+    const res = await query<{ user_id: string; role: AccountRole; token_version: number }>(
+      `SELECT user_id, role, token_version FROM users
        WHERE user_id = $1 AND is_active = true AND deleted_at IS NULL`,
       [userId]
     );
@@ -67,7 +71,7 @@ export const UserModel = {
 
   async findByLoginIdentifier(lookup: string): Promise<LoginUserRow | null> {
     const res = await query<LoginUserRow>(
-      `SELECT user_id, role, email, mobile_number, password_hash, first_name, last_name, is_active
+      `SELECT user_id, role, email, mobile_number, password_hash, first_name, last_name, is_active, token_version
        FROM users
        WHERE deleted_at IS NULL
          AND (lower(email) = lower($1) OR mobile_number = $1)
@@ -91,7 +95,7 @@ export const UserModel = {
     const userRes = await client.query<CreatedUserRow>(
       `INSERT INTO users (role, email, mobile_number, password_hash, first_name, last_name)
        VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING user_id, role, email, mobile_number, first_name, last_name, is_active, created_at`,
+       RETURNING user_id, role, email, mobile_number, first_name, last_name, is_active, token_version, created_at`,
       [
         input.role,
         input.email,
@@ -258,12 +262,32 @@ export const UserModel = {
     return res.rows[0]?.password_hash ?? null;
   },
 
-  async updatePasswordHash(userId: string, newHash: string): Promise<void> {
-    await withTransaction(userId, async (client) => {
-      await client.query(
-        `UPDATE users SET password_hash = $1, updated_at = now() WHERE user_id = $2`,
+  async updatePasswordHash(userId: string, newHash: string): Promise<number> {
+    return withTransaction(userId, async (client) => {
+      const res = await client.query<{ token_version: number }>(
+        `UPDATE users
+         SET password_hash = $1,
+             token_version = token_version + 1,
+             updated_at = now()
+         WHERE user_id = $2
+         RETURNING token_version`,
         [newHash, userId]
       );
+      return res.rows[0]?.token_version ?? 1;
+    });
+  },
+
+  async incrementTokenVersion(userId: string): Promise<number> {
+    return withTransaction(userId, async (client) => {
+      const res = await client.query<{ token_version: number }>(
+        `UPDATE users
+         SET token_version = token_version + 1,
+             updated_at = now()
+         WHERE user_id = $1
+         RETURNING token_version`,
+        [userId]
+      );
+      return res.rows[0]?.token_version ?? 1;
     });
   },
 
@@ -332,9 +356,29 @@ export const UserModel = {
 
   async updateActiveStatus(adminId: string, targetUserId: string, isActive: boolean) {
     return withTransaction(adminId, async (client) => {
+      const targetRes = await client.query<{ role: AccountRole; is_active: boolean }>(
+        `SELECT role, is_active FROM users WHERE user_id = $1 AND deleted_at IS NULL FOR UPDATE`,
+        [targetUserId]
+      );
+      const target = targetRes.rows[0];
+      if (!target) return null;
+
+      if (!isActive && target.role === 'SYSTEM_ADMIN' && target.is_active) {
+        const adminsRes = await client.query<{ user_id: string }>(
+          `SELECT user_id FROM users
+           WHERE role = 'SYSTEM_ADMIN' AND is_active = true AND deleted_at IS NULL
+           FOR UPDATE`
+        );
+        if (adminsRes.rows.length <= 1) {
+          throw new Error('LAST_ACTIVE_ADMIN');
+        }
+      }
+
       const result = await client.query(
         `UPDATE users
-         SET is_active = $1, updated_at = now()
+         SET is_active = $1,
+             token_version = CASE WHEN $1 = false THEN token_version + 1 ELSE token_version END,
+             updated_at = now()
          WHERE user_id = $2 AND deleted_at IS NULL
          RETURNING user_id, role, email, mobile_number, first_name, last_name, is_active, updated_at`,
         [isActive, targetUserId]

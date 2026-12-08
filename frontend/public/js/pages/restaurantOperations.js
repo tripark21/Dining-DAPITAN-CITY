@@ -125,24 +125,23 @@ export function renderRestaurantReservationsPage(root) {
           stage.querySelectorAll('[data-r-act]').forEach((b) =>
             b.addEventListener('click', async () => {
               const nextStatus = b.dataset.rAct;
-              const isNoShow = nextStatus === 'NO_SHOW';
-              const ok = await confirmDialog({
-                title: `Mark Reservation ${nextStatus.replace(/_/g, ' ')}`,
-                message: `Update ${b.dataset.label} to ${nextStatus.replace(/_/g, ' ')}?${
-                  nextStatus === 'CONFIRMED'
-                    ? ' Once confirmed, the customer can no longer self-cancel.'
-                    : ''
-                }`,
-                confirmLabel: `Confirm ${nextStatus.replace(/_/g, ' ')}`,
-                danger: isNoShow,
-              });
-              if (!ok) return;
+              if (nextStatus === 'NO_SHOW') {
+                const ok = await confirmDialog({
+                  title: 'Mark Reservation No-Show',
+                  message: `Mark ${b.dataset.label} as NO SHOW? This closes the reservation.`,
+                  confirmLabel: 'Confirm No-Show',
+                  danger: true,
+                });
+                if (!ok) return;
+              }
+              b.disabled = true;
               try {
                 await reservationService.updateStatus(b.dataset.id, { status: nextStatus });
                 showToast(`Reservation marked ${nextStatus}.`, 'success');
                 load();
               } catch (err) {
                 showToast(err.message, 'danger');
+                b.disabled = false;
               }
             })
           );
@@ -316,18 +315,14 @@ export function renderRestaurantOrdersPage(root) {
           stage.querySelectorAll('[data-o-step]').forEach((b) =>
             b.addEventListener('click', async () => {
               const nextStatus = b.dataset.next;
-              const ok = await confirmDialog({
-                title: `Update Order #${b.dataset.ordNum}`,
-                message: `Move order #${b.dataset.ordNum} to ${nextStatus.replace(/_/g, ' ')}?`,
-                confirmLabel: `Move to ${nextStatus.replace(/_/g, ' ')}`,
-              });
-              if (!ok) return;
+              b.disabled = true;
               try {
                 await orderService.updateStatus(b.dataset.oStep, { status: nextStatus });
                 showToast(`Order moved to ${nextStatus.replace(/_/g, ' ')}.`, 'success');
                 load();
               } catch (err) {
                 showToast(err.message, 'danger');
+                b.disabled = false;
               }
             })
           );
@@ -381,7 +376,7 @@ export function renderRestaurantOrdersPage(root) {
               try {
                 const detail = await orderService.getDetail(b.dataset.oView);
                 const o = detail.order;
-                const titleEl = dialog.querySelector('#dd-modal-title');
+                const titleEl = dialog.querySelector('.modal-title');
                 if (titleEl) titleEl.textContent = `Order #${o.order_number} — ${o.customer_name}`;
 
                 dialog.querySelector('.modal-body').innerHTML = `

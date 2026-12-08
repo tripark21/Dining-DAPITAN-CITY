@@ -22,10 +22,37 @@ export function createApp() {
   if (env.nodeEnv !== 'test') {
     app.use(morgan('combined'));
     app.use(
+      '/api/v1',
+      rateLimit({
+        windowMs: 15 * 60 * 1000,
+        limit: 300,
+        standardHeaders: true,
+        legacyHeaders: false,
+      })
+    );
+    app.use(
       '/api/v1/auth',
       rateLimit({
         windowMs: 15 * 60 * 1000,
         limit: 100,
+        standardHeaders: true,
+        legacyHeaders: false,
+      })
+    );
+    app.use(
+      '/api/v1/auth/login',
+      rateLimit({
+        windowMs: 15 * 60 * 1000,
+        limit: 20,
+        standardHeaders: true,
+        legacyHeaders: false,
+      })
+    );
+    app.use(
+      '/api/v1/auth/register',
+      rateLimit({
+        windowMs: 15 * 60 * 1000,
+        limit: 20,
         standardHeaders: true,
         legacyHeaders: false,
       })

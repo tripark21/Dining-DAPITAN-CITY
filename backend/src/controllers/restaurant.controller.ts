@@ -1,5 +1,7 @@
 import { Request, Response } from 'express';
+import { validateOperatingHours } from '../config/policies';
 import { withTransaction } from '../db/pool';
+import { ReservationModel } from '../models/reservation.model';
 import { RestaurantModel } from '../models/restaurant.model';
 import { UserModel } from '../models/user.model';
 import { hashPassword } from '../services/auth.service';
@@ -98,15 +100,16 @@ export const RestaurantController = {
     const restaurantId = parseUuidParam(req.params.restaurantId, 'restaurantId');
     const imageId = parseUuidParam(req.params.imageId, 'imageId');
 
-    const deactivated = await RestaurantModel.deactivateImage(
+    const storageKey = await RestaurantModel.deactivateImage(
       req.user!.userId,
       restaurantId,
       imageId
     );
-    if (!deactivated) {
+    if (!storageKey) {
       throw new AppError(404, 'Restaurant image not found.', 'NOT_FOUND');
     }
 
+    await deletePrivateFileQuietly(storageKey);
     res.status(204).send();
   },
 
@@ -155,12 +158,31 @@ export const RestaurantController = {
     }
   },
 
+  async resubmit(req: Request, res: Response): Promise<void> {
+    const restaurantId = parseUuidParam(req.params.restaurantId, 'restaurantId');
+    const updated = await RestaurantModel.resubmitRejected(req.user!.userId, restaurantId);
+    if (!updated) {
+      throw new AppError(
+        400,
+        'Only a REJECTED restaurant can be resubmitted for administrator review.',
+        'INVALID_RESTAURANT_STATUS'
+      );
+    }
+    res.json({ restaurant: updated });
+  },
+
   async listBusinessDocuments(req: Request, res: Response): Promise<void> {
     const restaurantId = parseUuidParam(req.params.restaurantId, 'restaurantId');
     if (req.user!.role !== 'SYSTEM_ADMIN') {
-      const member = await RestaurantModel.findActiveMembership(restaurantId, req.user!.userId);
+      const member = await RestaurantModel.findActiveMembership(restaurantId, req.user!.userId, [
+        'RESTAURANT_OWNER',
+      ]);
       if (!member) {
-        throw new AppError(403, 'Access denied to restaurant business documents.', 'FORBIDDEN');
+        throw new AppError(
+          403,
+          'Only the restaurant owner or a system administrator may view business documents.',
+          'FORBIDDEN'
+        );
       }
     }
 
@@ -175,9 +197,15 @@ export const RestaurantController = {
     const documentId = parseUuidParam(req.params.documentId, 'documentId');
 
     if (req.user!.role !== 'SYSTEM_ADMIN') {
-      const member = await RestaurantModel.findActiveMembership(restaurantId, req.user!.userId);
+      const member = await RestaurantModel.findActiveMembership(restaurantId, req.user!.userId, [
+        'RESTAURANT_OWNER',
+      ]);
       if (!member) {
-        throw new AppError(403, 'Access denied to restaurant business documents.', 'FORBIDDEN');
+        throw new AppError(
+          403,
+          'Only the restaurant owner or a system administrator may download business documents.',
+          'FORBIDDEN'
+        );
       }
     }
 
@@ -206,6 +234,23 @@ export const RestaurantController = {
     const restaurantId = parseUuidParam(req.params.restaurantId, 'restaurantId');
     const body = parseBody(replaceOperatingHoursSchema, req.body);
 
+    const upcoming = await ReservationModel.listUpcomingActiveForRestaurant(restaurantId);
+    let conflictCount = 0;
+    for (const r of upcoming) {
+      try {
+        validateOperatingHours(new Date(r.starts_at), new Date(r.ends_at), body.hours);
+      } catch {
+        conflictCount += 1;
+      }
+    }
+    if (conflictCount > 0) {
+      throw new AppError(
+        409,
+        `Cannot apply these operating hours because ${conflictCount} upcoming active reservation(s) fall outside the proposed schedule. Please resolve or contact an administrator to intervene first.`,
+        'ACTIVE_RESERVATIONS_CONFLICT'
+      );
+    }
+
     const updated = await RestaurantModel.replaceOperatingHours(
       req.user!.userId,
       restaurantId,
@@ -227,6 +272,19 @@ export const RestaurantController = {
   async createClosure(req: Request, res: Response): Promise<void> {
     const restaurantId = parseUuidParam(req.params.restaurantId, 'restaurantId');
     const body = parseBody(createClosureSchema, req.body);
+
+    const conflicts = await ReservationModel.countActiveOverlappingForRestaurant(
+      restaurantId,
+      body.starts_at,
+      body.ends_at
+    );
+    if (conflicts > 0) {
+      throw new AppError(
+        409,
+        `Cannot schedule this closure because ${conflicts} active reservation(s) overlap with the selected time window. Please resolve them or request admin intervention first.`,
+        'ACTIVE_RESERVATIONS_CONFLICT'
+      );
+    }
 
     const closure = await RestaurantModel.createClosure(req.user!.userId, restaurantId, body);
     res.status(201).json({ closure });

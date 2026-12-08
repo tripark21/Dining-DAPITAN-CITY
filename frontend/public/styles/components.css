@@ -628,6 +628,20 @@ input[type="radio"] {
   outline-offset: 2px;
 }
 
+.choice-card.is-disabled,
+.choice-card:has(> input:disabled) {
+  opacity: 0.65;
+  background: var(--color-surface-muted);
+  border-color: var(--color-border);
+  cursor: not-allowed;
+}
+
+.choice-card.is-disabled:hover,
+.choice-card:has(> input:disabled):hover {
+  border-color: var(--color-border);
+  background: var(--color-surface-muted);
+}
+
 .choice-card > input {
   margin-top: 0.2rem;
   flex-shrink: 0;
@@ -1543,14 +1557,22 @@ dialog.dd-drawer::backdrop {
 /* ----- Toasts ----- */
 .toast-container {
   position: fixed;
-  bottom: var(--space-5);
-  right: var(--space-5);
+  inset: auto var(--space-5) var(--space-5) auto;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  overflow: visible;
   z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   width: min(390px, calc(100dvw - 2rem));
   pointer-events: none;
+}
+
+.toast-container[popover]:not(:popover-open) {
+  display: none;
 }
 
 .toast {

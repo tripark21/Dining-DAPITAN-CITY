@@ -69,12 +69,23 @@ export function renderCustomerTransactionsPage(root, initialTab = 'reservations'
       const stage = el.querySelector('#tx-stage');
       const tabsEl = el.querySelector('#tx-tabs');
 
-      function switchTab(tab) {
+      function switchTab(tab, syncUrl = true) {
         activeTab = tab;
         tabsEl.querySelectorAll('[data-tx-tab]').forEach((b) => {
           const on = b.dataset.txTab === tab;
           b.classList.toggle('active', on);
           b.setAttribute('aria-selected', String(on));
+        });
+        const targetHash = activeRouteMap[tab] || '#/customer/transactions';
+        if (syncUrl && window.location.hash !== targetHash && typeof history.replaceState === 'function') {
+          history.replaceState(null, '', targetHash);
+        }
+        document.querySelectorAll('.topbar-nav .nav-pill').forEach((pill) => {
+          const href = pill.getAttribute('href');
+          const match = href === targetHash;
+          pill.classList.toggle('active', match);
+          if (match) pill.setAttribute('aria-current', 'page');
+          else pill.removeAttribute('aria-current');
         });
         if (tab === 'reservations') loadReservations();
         else if (tab === 'orders') loadOrders();
@@ -561,7 +572,7 @@ export function renderCustomerTransactionsPage(root, initialTab = 'reservations'
         }
       }
 
-      switchTab(activeTab);
+      switchTab(activeTab, false);
     }
   );
 }
@@ -661,7 +672,7 @@ async function openOrderDetailModal(orderId, onRefresh) {
     const delivery = data.delivery_record;
     const payments = data.payments || [];
 
-    const titleEl = dialog.querySelector('#dd-modal-title');
+    const titleEl = dialog.querySelector('.modal-title');
     if (titleEl) titleEl.textContent = `Order #${o.order_number} — ${o.restaurant_name}`;
 
     dialog.querySelector('.modal-body').innerHTML = `
@@ -780,7 +791,11 @@ async function openOrderDetailModal(orderId, onRefresh) {
           paymentId: b.dataset.modalProof,
           amountExpected: Number(b.dataset.amt),
           orderNumber: o.order_number,
-          onDone: onRefresh,
+          stack: true,
+          onDone: () => {
+            if (onRefresh) onRefresh();
+            openOrderDetailModal(orderId, onRefresh);
+          },
         })
       )
     );
@@ -791,6 +806,7 @@ async function openOrderDetailModal(orderId, onRefresh) {
           orderItemId: b.dataset.rateFood,
           menuItemId: b.dataset.menuId,
           itemName: b.dataset.itemName,
+          stack: true,
         })
       )
     );
@@ -888,10 +904,11 @@ function openRestaurantReviewModal({ restaurantId, restaurantName, reservationId
   });
 }
 
-function openFoodReviewModal({ menuItemId, orderItemId, itemName }) {
+function openFoodReviewModal({ menuItemId, orderItemId, itemName, stack = false }) {
   openModal({
     title: `Rate Dish — ${itemName}`,
     size: 'sm',
+    stack,
     bodyHtml: `
       <form id="food-rev-form" class="flex-col gap-4">
         <div class="form-group">

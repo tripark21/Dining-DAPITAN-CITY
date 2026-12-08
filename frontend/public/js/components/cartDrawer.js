@@ -1,5 +1,5 @@
 import { escapeHtml } from '../core/dom.js';
-import { formatCurrency, formatDateTime } from '../core/format.js';
+import { formatCurrency, formatDateTime, getTodayOperatingSummary } from '../core/format.js';
 import { icons } from '../core/icons.js';
 import { store } from '../core/store.js';
 import { orderService } from '../services/orderService.js';
@@ -128,9 +128,9 @@ export function openCartDrawer() {
     });
   });
   dialog.querySelectorAll('[data-note-item]').forEach((input) => {
-    input.addEventListener('change', () => {
-      store.updateCartItemNotes(input.dataset.noteItem, input.value);
-    });
+    const syncNote = () => store.updateCartItemNotes(input.dataset.noteItem, input.value);
+    input.addEventListener('input', syncNote);
+    input.addEventListener('change', syncNote);
   });
 
   dialog.querySelector('[data-proceed-checkout]')?.addEventListener('click', () => {
@@ -168,10 +168,11 @@ export async function openCheckoutModal() {
   });
 
   try {
-    const [pmData, addrData, resData] = await Promise.all([
+    const [pmData, addrData, resData, restDetail] = await Promise.all([
       restaurantService.listPaymentMethods(cart.restaurantId),
       orderService.listDeliveryAddresses(),
       reservationService.listMine({ page: 1, limit: 50 }),
+      restaurantService.getDetail(cart.restaurantId),
     ]);
 
     const paymentMethods = (pmData.payment_methods || []).filter((m) => m.is_active);
@@ -182,16 +183,44 @@ export async function openCheckoutModal() {
         (r.status === 'PENDING' || r.status === 'CONFIRMED')
     );
 
+    const openStatus = getTodayOperatingSummary(
+      restDetail.operating_hours || [],
+      restDetail.upcoming_closures || []
+    );
+    const isClosedNow = Boolean(openStatus?.isClosed);
+
     const deliveryFee = Number(policies?.delivery?.default_delivery_fee ?? 50);
     const allowedCities = policies?.delivery?.allowed_cities?.join(', ') || 'Dapitan City';
     const subtotal = store.getCartSubtotal();
 
-    const initialFulfillment =
-      cart.mode === 'DINE_IN' && eligibleReservations.length > 0 ? 'DINE_IN' : 'PICKUP';
+    const initialFulfillment = isClosedNow
+      ? eligibleReservations.length > 0
+        ? 'DINE_IN'
+        : 'PICKUP'
+      : cart.mode === 'DINE_IN' && eligibleReservations.length > 0
+      ? 'DINE_IN'
+      : 'PICKUP';
 
     const bodyEl = dialog.querySelector('.modal-body');
     bodyEl.innerHTML = `
       <form id="checkout-form" class="flex-col gap-5">
+        ${
+          isClosedNow
+            ? `<div class="alert alert-danger text-sm" role="alert">
+                <span class="alert-icon">${icons.clock}</span>
+                <div>
+                  <strong>Restaurant Currently Closed (${escapeHtml(openStatus.label)}):</strong>
+                  Immediate Self Pickup and Delivery orders cannot be placed while the restaurant is closed.
+                  ${
+                    eligibleReservations.length > 0
+                      ? 'You may still submit a <strong>Dine-In Pre-Order</strong> linked to your upcoming open reservation.'
+                      : 'Please return during operating hours or reserve a table for a future open schedule.'
+                  }
+                </div>
+              </div>`
+            : ''
+        }
+
         <div class="alert alert-info text-sm">
           <span class="alert-icon">${icons.info}</span>
           <div>
@@ -202,18 +231,18 @@ export async function openCheckoutModal() {
         <fieldset style="border:none;padding:0;margin:0;">
           <legend class="form-label mb-2">1. Choose Order Fulfillment <span class="req">*</span></legend>
           <div class="choice-grid">
-            <label class="choice-card">
-              <input type="radio" name="fulfillment" value="PICKUP" ${initialFulfillment === 'PICKUP' ? 'checked' : ''} />
+            <label class="choice-card ${isClosedNow ? 'is-disabled' : ''}">
+              <input type="radio" name="fulfillment" value="PICKUP" ${initialFulfillment === 'PICKUP' && !isClosedNow ? 'checked' : ''} ${isClosedNow ? 'disabled' : ''} />
               <span>
                 <span class="choice-card-title">Self Pickup</span>
-                <span class="choice-card-desc">Collect directly at the restaurant · No delivery fee</span>
+                <span class="choice-card-desc">${isClosedNow ? 'Unavailable while restaurant is closed' : 'Collect directly at the restaurant · No delivery fee'}</span>
               </span>
             </label>
-            <label class="choice-card">
-              <input type="radio" name="fulfillment" value="DELIVERY" />
+            <label class="choice-card ${isClosedNow ? 'is-disabled' : ''}">
+              <input type="radio" name="fulfillment" value="DELIVERY" ${isClosedNow ? 'disabled' : ''} />
               <span>
                 <span class="choice-card-title">Restaurant Delivery</span>
-                <span class="choice-card-desc">Restaurant-managed rider · ${formatCurrency(deliveryFee)} fee</span>
+                <span class="choice-card-desc">${isClosedNow ? 'Unavailable while restaurant is closed' : `Restaurant-managed rider · ${formatCurrency(deliveryFee)} fee`}</span>
               </span>
             </label>
             <label class="choice-card">
@@ -243,7 +272,7 @@ export async function openCheckoutModal() {
                   </select>`
                 : `<div class="alert alert-warning text-sm">
                     <span class="alert-icon">${icons.alert}</span>
-                    <div>You do not have an active PENDING or CONFIRMED reservation at this restaurant yet. Reserve a table first or switch to Self Pickup / Delivery.</div>
+                    <div>You do not have an active PENDING or CONFIRMED reservation at this restaurant yet. Reserve a table first or switch to Self Pickup / Delivery when open.</div>
                   </div>`
             }
           </div>
@@ -283,17 +312,19 @@ export async function openCheckoutModal() {
                 <span class="choice-card-desc">Pay exact amount directly to restaurant or rider</span>
               </span>
             </label>
-            ${
-              paymentMethods.length > 0
-                ? `<label class="choice-card">
-                    <input type="radio" name="payment_method_type" value="ONLINE" />
-                    <span>
-                      <span class="choice-card-title">Direct Online Transfer</span>
-                      <span class="choice-card-desc">Transfer to restaurant account &amp; upload receipt proof</span>
-                    </span>
-                  </label>`
-                : ''
-            }
+            <label class="choice-card ${paymentMethods.length === 0 ? 'is-disabled' : ''}">
+              <input type="radio" name="payment_method_type" value="ONLINE" ${paymentMethods.length === 0 ? 'disabled' : ''} />
+              <span>
+                <span class="choice-card-title">Direct Online Transfer${paymentMethods.length === 0 ? ' (Not Set Up)' : ''}</span>
+                <span class="choice-card-desc">
+                  ${
+                    paymentMethods.length > 0
+                      ? 'Transfer to restaurant account &amp; upload receipt proof'
+                      : 'This restaurant has not added an online payment account (GCash, Maya, or Bank) yet — Cash only for now.'
+                  }
+                </span>
+              </span>
+            </label>
           </div>
         </fieldset>
 
@@ -369,9 +400,10 @@ export async function openCheckoutModal() {
     const methodDetailsEl = bodyEl.querySelector('#co-method-details');
     const feeRow = bodyEl.querySelector('#co-fee-row');
     const totalVal = bodyEl.querySelector('#co-total-val');
+    const submitBtnEl = bodyEl.querySelector('#co-submit-btn');
 
     const getFulfillment = () =>
-      bodyEl.querySelector('input[name="fulfillment"]:checked')?.value || 'PICKUP';
+      bodyEl.querySelector('input[name="fulfillment"]:checked')?.value || (isClosedNow ? '' : 'PICKUP');
     const getPayType = () =>
       bodyEl.querySelector('input[name="payment_method_type"]:checked')?.value || 'CASH';
 
@@ -406,6 +438,12 @@ export async function openCheckoutModal() {
       feeRow.hidden = f !== 'DELIVERY';
       totalVal.textContent = formatCurrency(f === 'DELIVERY' ? subtotal + deliveryFee : subtotal);
 
+      const blockedByClosure = isClosedNow && f !== 'DINE_IN';
+      if (submitBtnEl) {
+        submitBtnEl.disabled = blockedByClosure;
+        submitBtnEl.textContent = blockedByClosure ? 'Restaurant Currently Closed' : 'Place Order';
+      }
+
       const p = getPayType();
       onlineBox.hidden = p !== 'ONLINE';
       if (p === 'ONLINE') renderPaymentMethodInfo();
@@ -425,6 +463,10 @@ export async function openCheckoutModal() {
       errBox.innerHTML = '';
 
       const fulfillment = getFulfillment();
+      if (isClosedNow && fulfillment !== 'DINE_IN') {
+        errBox.innerHTML = `<div class="alert alert-danger">This restaurant is currently closed (${escapeHtml(openStatus.label)}). Immediate pickup and delivery orders cannot be submitted right now.</div>`;
+        return;
+      }
       const orderType = fulfillment === 'DINE_IN' ? 'DINE_IN' : 'TAKEOUT';
       const reservationId = fulfillment === 'DINE_IN' ? bodyEl.querySelector('#co-reservation')?.value : null;
       const deliveryAddressId = fulfillment === 'DELIVERY' ? bodyEl.querySelector('#co-address')?.value : null;
@@ -466,18 +508,24 @@ export async function openCheckoutModal() {
           'success'
         );
 
+        const goToOrders = () => {
+          if (window.location.hash === '#/customer/orders') {
+            window.dispatchEvent(new Event('hashchange'));
+          } else {
+            window.location.hash = '#/customer/orders';
+          }
+        };
+
         if (paymentMethodType === 'ONLINE' && result.payment?.payment_id) {
           openUploadProofModal({
             paymentId: result.payment.payment_id,
             amountExpected: result.payment.amount_expected,
             orderNumber: result.order.order_number,
-            onDone: () => {
-              window.location.hash = '#/customer/orders';
-            },
+            onDone: goToOrders,
           });
         } else {
           closeModal();
-          window.location.hash = '#/customer/orders';
+          goToOrders();
         }
       } catch (err) {
         errBox.innerHTML = `<div class="alert alert-danger">${escapeHtml(err.message)}</div>`;
@@ -490,10 +538,11 @@ export async function openCheckoutModal() {
   }
 }
 
-export function openUploadProofModal({ paymentId, amountExpected, orderNumber, onDone = null }) {
+export function openUploadProofModal({ paymentId, amountExpected, orderNumber, onDone = null, stack = false }) {
   openModal({
     title: `Upload Payment Proof — Order #${orderNumber}`,
     lightDismiss: false,
+    stack,
     bodyHtml: `
       <form id="proof-upload-form" class="flex-col gap-4">
         <div class="alert alert-info text-sm">

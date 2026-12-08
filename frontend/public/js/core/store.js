@@ -128,7 +128,7 @@ export const store = {
     writeStorage(STORAGE_KEYS.ACCESS_TOKEN, null);
     writeStorage(STORAGE_KEYS.REFRESH_TOKEN, null);
     writeStorage(STORAGE_KEYS.ACTIVE_RESTAURANT, null);
-    this.emit();
+    this.clearCart();
   },
 
   // Shopping Cart (strictly single-restaurant scoped)

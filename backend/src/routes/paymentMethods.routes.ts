@@ -15,7 +15,7 @@ router.get('/', optionalAuth, asyncHandler(PaymentMethodController.list));
 router.post(
   '/',
   authenticate,
-  requireRestaurantMember(['RESTAURANT_OWNER', 'RESTAURANT_MANAGER']),
+  requireRestaurantMember(['RESTAURANT_OWNER']),
   uploadImage.single('qr_image'),
   asyncHandler(PaymentMethodController.create)
 );
@@ -23,7 +23,7 @@ router.post(
 router.patch(
   '/:methodId',
   authenticate,
-  requireRestaurantMember(['RESTAURANT_OWNER', 'RESTAURANT_MANAGER']),
+  requireRestaurantMember(['RESTAURANT_OWNER']),
   uploadImage.single('qr_image'),
   asyncHandler(PaymentMethodController.update)
 );

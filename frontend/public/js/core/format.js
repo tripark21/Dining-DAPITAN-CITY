@@ -142,23 +142,107 @@ export function getUserInitials(user) {
   return (a + b || 'U').toUpperCase();
 }
 
-export function getTodayOperatingSummary(operatingHours = []) {
+function parseTimeToMinutes(pgTime) {
+  const [hStr, mStr] = String(pgTime || '00:00').split(':');
+  return (Number.parseInt(hStr, 10) || 0) * 60 + (Number.parseInt(mStr, 10) || 0);
+}
+
+function getManilaNowParts(now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Manila',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+  const dayMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  const weekday = parts.find((p) => p.type === 'weekday')?.value ?? 'Sun';
+  const hour = (Number.parseInt(parts.find((p) => p.type === 'hour')?.value ?? '0', 10) || 0) % 24;
+  const minute = Number.parseInt(parts.find((p) => p.type === 'minute')?.value ?? '0', 10) || 0;
+  return { dow: dayMap[weekday] ?? 0, minutes: hour * 60 + minute };
+}
+
+export function getTodayOperatingSummary(operatingHours = [], upcomingClosures = []) {
+  const now = new Date();
+  const nowMs = now.getTime();
+
+  if (Array.isArray(upcomingClosures) && upcomingClosures.length > 0) {
+    const activeClosure = upcomingClosures.find((c) => {
+      const startMs = Date.parse(c.starts_at);
+      const endMs = Date.parse(c.ends_at);
+      return Number.isFinite(startMs) && Number.isFinite(endMs) && nowMs >= startMs && nowMs < endMs;
+    });
+    if (activeClosure) {
+      const reason = activeClosure.reason ? String(activeClosure.reason).trim() : '';
+      const label = reason ? `Closed now · ${reason}` : 'Closed now (Temporary closure)';
+      return { isClosed: true, isOpenNow: false, reason: label, label };
+    }
+  }
+
   if (!Array.isArray(operatingHours) || operatingHours.length === 0) {
-    return null;
+    return {
+      isClosed: true,
+      isOpenNow: false,
+      reason: 'Operating hours have not been configured yet by this restaurant.',
+      label: 'Closed · Hours not set',
+    };
   }
-  const nowManila = new Date(
-    new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' })
-  );
-  const dow = nowManila.getDay();
-  const today = operatingHours.find((h) => Number(h.day_of_week) === dow);
-  if (!today) return null;
-  if (today.is_closed) {
-    return { isClosed: true, label: `Closed today (${DAY_NAMES[dow]})` };
+
+  const { dow, minutes } = getManilaNowParts(now);
+  const prevDow = (dow + 6) % 7;
+
+  // Handle overnight shifts that started yesterday (e.g. 6:00 PM – 2:00 AM)
+  const yesterdayOvernight = operatingHours.find((h) => {
+    if (Number(h.day_of_week) !== prevDow || h.is_closed) return false;
+    const openMin = parseTimeToMinutes(h.opens_at);
+    const closeMin = parseTimeToMinutes(h.closes_at);
+    return closeMin < openMin && minutes < closeMin;
+  });
+  if (yesterdayOvernight) {
+    return {
+      isClosed: false,
+      isOpenNow: true,
+      reason: null,
+      label: `Open now · Until ${formatTimeShort(yesterdayOvernight.closes_at)}`,
+    };
   }
-  return {
-    isClosed: false,
-    label: `Today: ${formatTimeShort(today.opens_at)} – ${formatTimeShort(today.closes_at)}`,
-  };
+
+  const todayRows = operatingHours.filter((h) => Number(h.day_of_week) === dow);
+  if (todayRows.length === 0) {
+    const label = `Closed today (${DAY_NAMES[dow]})`;
+    return { isClosed: true, isOpenNow: false, reason: label, label };
+  }
+
+  const openRows = todayRows.filter((h) => !h.is_closed);
+  if (openRows.length === 0) {
+    const label = `Closed today (${DAY_NAMES[dow]})`;
+    return { isClosed: true, isOpenNow: false, reason: label, label };
+  }
+
+  const activeSlot = openRows.find((slot) => {
+    const openMin = parseTimeToMinutes(slot.opens_at);
+    const closeMin = parseTimeToMinutes(slot.closes_at);
+    if (closeMin > openMin) return minutes >= openMin && minutes < closeMin;
+    if (closeMin === openMin) return true;
+    return minutes >= openMin;
+  });
+
+  if (activeSlot) {
+    return {
+      isClosed: false,
+      isOpenNow: true,
+      reason: null,
+      label: `Open now · ${formatTimeShort(activeSlot.opens_at)} – ${formatTimeShort(activeSlot.closes_at)}`,
+    };
+  }
+
+  const primary = openRows[0];
+  const openMin = parseTimeToMinutes(primary.opens_at);
+  const label =
+    minutes < openMin
+      ? `Closed now · Opens ${formatTimeShort(primary.opens_at)}`
+      : `Closed now · ${formatTimeShort(primary.opens_at)} – ${formatTimeShort(primary.closes_at)}`;
+  return { isClosed: true, isOpenNow: false, reason: label, label };
 }
 
 export function toManilaIso(dateStr, timeStr) {

@@ -88,6 +88,66 @@ export const DeliveryAddressModel = {
     });
   },
 
+  async findByIdAndCustomerForUpdate(client: PoolClient, addressId: string, customerId: string) {
+    const res = await client.query<{
+      delivery_address_id: string;
+      city: string;
+      province: string;
+    }>(
+      `SELECT delivery_address_id, city, province
+       FROM delivery_addresses
+       WHERE delivery_address_id = $1 AND customer_id = $2
+       FOR UPDATE`,
+      [addressId, customerId]
+    );
+    return res.rows[0] ?? null;
+  },
+
+  async isReferencedByActiveOrders(client: PoolClient, addressId: string): Promise<boolean> {
+    const inUse = await client.query(
+      `SELECT 1 FROM orders
+       WHERE delivery_address_id = $1
+         AND status IN ('PENDING', 'CONFIRMED', 'PREPARING', 'READY', 'OUT_FOR_DELIVERY')
+       LIMIT 1`,
+      [addressId]
+    );
+    return Boolean(inUse.rowCount && inUse.rowCount > 0);
+  },
+
+  async updateInTransaction(
+    client: PoolClient,
+    customerId: string,
+    addressId: string,
+    input: UpdateAddressInput
+  ) {
+    const result = await client.query(
+      `UPDATE delivery_addresses
+       SET recipient_name = COALESCE($1, recipient_name),
+           recipient_mobile = COALESCE($2, recipient_mobile),
+           address_line = COALESCE($3, address_line),
+           barangay = COALESCE($4, barangay),
+           city = COALESCE($5, city),
+           province = COALESCE($6, province),
+           landmark = COALESCE($7, landmark),
+           delivery_instructions = COALESCE($8, delivery_instructions)
+       WHERE delivery_address_id = $9 AND customer_id = $10
+       RETURNING *`,
+      [
+        input.recipient_name ?? null,
+        input.recipient_mobile ?? null,
+        input.address_line ?? null,
+        input.barangay ?? null,
+        input.city ?? null,
+        input.province ?? null,
+        input.landmark ?? null,
+        input.delivery_instructions ?? null,
+        addressId,
+        customerId,
+      ]
+    );
+    return result.rows[0] ?? null;
+  },
+
   async isReferencedByOrders(client: PoolClient, addressId: string): Promise<boolean> {
     const inUse = await client.query(
       `SELECT 1 FROM orders WHERE delivery_address_id = $1 LIMIT 1`,

@@ -70,6 +70,39 @@ export const PaymentModel = {
     return orderRes.rows[0] ?? null;
   },
 
+  async findLatestActiveForOrder(client: PoolClient, orderId: string) {
+    const res = await client.query<{
+      payment_id: string;
+      method_type: PaymentMethodType;
+      status: string;
+    }>(
+      `SELECT payment_id, method_type, status
+       FROM payments
+       WHERE order_id = $1
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [orderId]
+    );
+    return res.rows[0] ?? null;
+  },
+
+  async findProofEligibility(paymentId: string) {
+    const res = await query<{
+      payment_id: string;
+      customer_id: string;
+      method_type: string;
+      status: string;
+      order_status: string;
+    }>(
+      `SELECT p.payment_id, o.customer_id, p.method_type, p.status, o.status AS order_status
+       FROM payments p
+       JOIN orders o ON o.order_id = p.order_id
+       WHERE p.payment_id = $1`,
+      [paymentId]
+    );
+    return res.rows[0] ?? null;
+  },
+
   async findByOrderId(orderId: string) {
     const paymentsRes = await query<PaymentMonetaryRow>(
       `SELECT * FROM payments WHERE order_id = $1 ORDER BY created_at DESC`,
@@ -281,13 +314,14 @@ export const PaymentModel = {
       amount_expected: string;
       customer_id: string;
       order_number: string;
+      order_status: string;
     }>(
       `SELECT p.payment_id, p.restaurant_id, p.method_type, p.status, p.amount_expected,
-              o.customer_id, o.order_number
+              o.customer_id, o.order_number, o.status AS order_status
        FROM payments p
        JOIN orders o ON o.order_id = p.order_id
        WHERE p.payment_id = $1
-       FOR UPDATE OF p`,
+       FOR UPDATE OF p, o`,
       [paymentId]
     );
     return payRes.rows[0] ?? null;

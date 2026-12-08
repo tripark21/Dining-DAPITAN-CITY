@@ -26,6 +26,23 @@ export const VerificationController = {
 
     const body = parseBody(uploadIdentitySchema, req.body);
     const customerId = req.user!.userId;
+
+    const latestStatus = await VerificationModel.findLatestStatus(customerId);
+    if (latestStatus === 'APPROVED') {
+      throw new AppError(
+        409,
+        'Your identity verification is already APPROVED. No additional document submission is needed.',
+        'ALREADY_VERIFIED'
+      );
+    }
+    if (latestStatus === 'PENDING') {
+      throw new AppError(
+        409,
+        'You already have a PENDING identity verification awaiting administrator review.',
+        'VERIFICATION_PENDING'
+      );
+    }
+
     const stored = await savePrivateFile('identity-documents', req.file);
     const documentNumberHash = body.document_number
       ? hashSensitiveValue(body.document_number)

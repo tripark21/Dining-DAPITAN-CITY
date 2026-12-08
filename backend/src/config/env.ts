@@ -141,6 +141,15 @@ export const env = {
       process.env.PENDING_RESERVATION_EXPIRY_MINUTES,
       60
     ),
+    unpaidOrderExpiryMinutes: parseIntStrict(
+      process.env.UNPAID_ORDER_EXPIRY_MINUTES,
+      30
+    ),
+    noShowGraceMinutes: parseIntStrict(
+      process.env.NO_SHOW_GRACE_MINUTES,
+      15
+    ),
+    enableExpiryScheduler: parseBoolean(process.env.ENABLE_EXPIRY_SCHEDULER, true),
     enforceOperatingHours: parseBoolean(process.env.ENFORCE_OPERATING_HOURS, true),
     deliveryAllowedCities: parseList(process.env.DELIVERY_ALLOWED_CITIES, [
       'Dapitan City',
@@ -176,6 +185,11 @@ export function validateProductionEnv(): void {
     ) {
       throw new Error(
         'JWT_REFRESH_SECRET must be set to a strong secret (>=32 chars) in production.'
+      );
+    }
+    if (env.corsOrigin.trim() === '*') {
+      throw new Error(
+        'CORS_ORIGIN must be explicitly restricted (cannot be "*") in production.'
       );
     }
   }

@@ -60,9 +60,16 @@ router.get(
 router.post(
   '/:restaurantId/business-documents',
   authenticate,
-  requireRestaurantMember(['RESTAURANT_OWNER', 'RESTAURANT_MANAGER']),
+  requireRestaurantMember(['RESTAURANT_OWNER']),
   uploadDocument.single('document'),
   asyncHandler(RestaurantController.uploadBusinessDocument)
+);
+
+router.post(
+  '/:restaurantId/resubmit',
+  authenticate,
+  requireRestaurantMember(['RESTAURANT_OWNER']),
+  asyncHandler(RestaurantController.resubmit)
 );
 
 router.get(

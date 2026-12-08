@@ -17,7 +17,11 @@ export function getPublicPolicies() {
       min_advance_booking_minutes: env.policies.minAdvanceBookingMinutes,
       max_advance_booking_days: env.policies.maxAdvanceBookingDays,
       pending_expiry_minutes: env.policies.pendingReservationExpiryMinutes,
+      no_show_grace_minutes: env.policies.noShowGraceMinutes,
       enforce_operating_hours: env.policies.enforceOperatingHours,
+    },
+    order: {
+      unpaid_online_expiry_minutes: env.policies.unpaidOrderExpiryMinutes,
     },
     delivery: {
       allowed_cities: env.policies.deliveryAllowedCities,
@@ -108,30 +112,58 @@ export function validateOperatingHours(
   endsAt: Date,
   hours: OperatingHourRow[]
 ): void {
-  if (!env.policies.enforceOperatingHours || hours.length === 0) {
+  if (!env.policies.enforceOperatingHours) {
     return;
+  }
+  if (hours.length === 0) {
+    throw new AppError(
+      400,
+      'Restaurant has not configured its operating hours yet.',
+      'RESTAURANT_CLOSED'
+    );
   }
 
   const startLocal = getLocalDayAndMinutes(startsAt, env.policies.timezone);
   const endLocal = getLocalDayAndMinutes(endsAt, env.policies.timezone);
+  const isSameDay = startLocal.dayOfWeek === endLocal.dayOfWeek;
+
+  // Allow reservations inside an overnight slot that started on the previous day (e.g., 18:00–02:00)
+  if (isSameDay) {
+    const prevDay = (startLocal.dayOfWeek + 6) % 7;
+    const matchesPrevOvernight = hours.some((slot) => {
+      if (slot.day_of_week !== prevDay || slot.is_closed) return false;
+      const openMin = parsePgTimeToMinutes(slot.opens_at);
+      const closeMin = parsePgTimeToMinutes(slot.closes_at);
+      return closeMin < openMin && endLocal.minutes <= closeMin && endLocal.minutes >= startLocal.minutes;
+    });
+    if (matchesPrevOvernight) {
+      return;
+    }
+  }
 
   const daySchedules = hours.filter((h) => h.day_of_week === startLocal.dayOfWeek);
   if (daySchedules.length === 0) {
-    throw new AppError(400, 'Restaurant has no operating hours configured for the selected day.');
+    throw new AppError(
+      400,
+      'Restaurant has no operating hours configured for the selected day.',
+      'RESTAURANT_CLOSED'
+    );
   }
 
   const openSchedules = daySchedules.filter((h) => !h.is_closed);
   if (openSchedules.length === 0) {
-    throw new AppError(400, 'Restaurant is closed on the selected day.');
+    throw new AppError(400, 'Restaurant is closed on the selected day.', 'RESTAURANT_CLOSED');
   }
 
-  const isSameDay = startLocal.dayOfWeek === endLocal.dayOfWeek;
   const matchesSlot = openSchedules.some((slot) => {
     const openMin = parsePgTimeToMinutes(slot.opens_at);
     const closeMin = parsePgTimeToMinutes(slot.closes_at);
 
     if (closeMin > openMin) {
       return isSameDay && startLocal.minutes >= openMin && endLocal.minutes <= closeMin;
+    }
+    if (closeMin === openMin) {
+      return isSameDay;
     }
     // Overnight slot (e.g., 18:00 to 02:00)
     if (isSameDay) {
@@ -146,7 +178,85 @@ export function validateOperatingHours(
   });
 
   if (!matchesSlot) {
-    throw new AppError(400, 'Selected reservation time falls outside restaurant operating hours.');
+    throw new AppError(
+      400,
+      'Selected reservation time falls outside restaurant operating hours.',
+      'RESTAURANT_CLOSED'
+    );
+  }
+}
+
+export interface OpenStatusResult {
+  isOpen: boolean;
+  reason: string | null;
+}
+
+export function evaluateRestaurantOpenAt(now: Date, hours: OperatingHourRow[]): OpenStatusResult {
+  if (!env.policies.enforceOperatingHours) {
+    return { isOpen: true, reason: null };
+  }
+  if (hours.length === 0) {
+    return {
+      isOpen: false,
+      reason: 'Restaurant has not configured operating hours yet.',
+    };
+  }
+
+  const nowLocal = getLocalDayAndMinutes(now, env.policies.timezone);
+  const prevDay = (nowLocal.dayOfWeek + 6) % 7;
+
+  // Check if currently inside an overnight slot that started yesterday (e.g., 18:00–02:00)
+  const inOvernightFromYesterday = hours.some((slot) => {
+    if (slot.day_of_week !== prevDay || slot.is_closed) return false;
+    const openMin = parsePgTimeToMinutes(slot.opens_at);
+    const closeMin = parsePgTimeToMinutes(slot.closes_at);
+    return closeMin < openMin && nowLocal.minutes < closeMin;
+  });
+  if (inOvernightFromYesterday) {
+    return { isOpen: true, reason: null };
+  }
+
+  const daySchedules = hours.filter((h) => h.day_of_week === nowLocal.dayOfWeek);
+  if (daySchedules.length === 0) {
+    return { isOpen: false, reason: 'Restaurant has no operating hours configured for today.' };
+  }
+
+  const openSchedules = daySchedules.filter((h) => !h.is_closed);
+  if (openSchedules.length === 0) {
+    return { isOpen: false, reason: 'Restaurant is closed today.' };
+  }
+
+  const isOpenNow = openSchedules.some((slot) => {
+    const openMin = parsePgTimeToMinutes(slot.opens_at);
+    const closeMin = parsePgTimeToMinutes(slot.closes_at);
+    if (closeMin > openMin) {
+      return nowLocal.minutes >= openMin && nowLocal.minutes < closeMin;
+    }
+    if (closeMin === openMin) {
+      return true;
+    }
+    // Overnight slot starting today (e.g., 18:00 to 02:00 next day)
+    return nowLocal.minutes >= openMin;
+  });
+
+  if (!isOpenNow) {
+    return {
+      isOpen: false,
+      reason: 'Restaurant is currently closed (outside operating hours).',
+    };
+  }
+
+  return { isOpen: true, reason: null };
+}
+
+export function validateRestaurantOpenForOrder(now: Date, hours: OperatingHourRow[]): void {
+  const status = evaluateRestaurantOpenAt(now, hours);
+  if (!status.isOpen) {
+    throw new AppError(
+      400,
+      status.reason || 'Restaurant is currently closed and not accepting orders.',
+      'RESTAURANT_CLOSED'
+    );
   }
 }
 

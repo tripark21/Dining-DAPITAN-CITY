@@ -47,8 +47,9 @@ export function renderRestaurantDetailPage(root, restaurantId) {
         const images = detail.images || [];
         const cover = images.find((i) => i.image_type === 'COVER') || images[0];
         const operatingHours = detail.operating_hours || [];
-        const todayHours = getTodayOperatingSummary(operatingHours);
         const closures = detail.upcoming_closures || [];
+        const todayHours = getTodayOperatingSummary(operatingHours, closures);
+        const isClosedNow = Boolean(todayHours?.isClosed);
         const categories = catData.categories || [];
         const allItems = itemsData.items || [];
         const restaurantReviews = reviewsData.reviews || [];
@@ -62,6 +63,7 @@ export function renderRestaurantDetailPage(root, restaurantId) {
         let selectedTableId = null;
         let lastCheckedTables = null;
         let lastCheckedWindow = null;
+        let reservationNotesDraft = '';
 
         function renderPage() {
           const isDineInCart =
@@ -185,16 +187,28 @@ export function renderRestaurantDetailPage(root, restaurantId) {
         // Menu Tab
         // ------------------------------------------------------------------
         function renderMenuTab(tabBody) {
-          const filtered = allItems.filter((item) => {
-            const catMatch = selectedCategory === 'ALL' || item.category_id === selectedCategory;
-            const qMatch =
-              !menuSearch ||
-              item.item_name.toLowerCase().includes(menuSearch.toLowerCase()) ||
-              (item.description || '').toLowerCase().includes(menuSearch.toLowerCase());
-            return catMatch && qMatch;
-          });
+          const isDineInCart =
+            store.state.cart.restaurantId === restaurantId &&
+            store.state.cart.mode === 'DINE_IN' &&
+            Boolean(store.state.cart.reservationId);
+          const orderingClosed = isClosedNow && !isDineInCart;
 
           tabBody.innerHTML = `
+            ${
+              orderingClosed
+                ? `<div class="alert alert-danger mb-5 flex justify-between items-center flex-wrap gap-3" role="alert">
+                    <div class="flex items-start gap-2">
+                      <span class="alert-icon">${icons.clock}</span>
+                      <div>
+                        <strong>Restaurant Currently Closed (${escapeHtml(todayHours.label)}):</strong>
+                        Immediate takeout and delivery ordering is unavailable while closed. You may browse the menu or reserve a table for a future open schedule.
+                      </div>
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-sm shrink-0" data-closed-reserve>Reserve for Later</button>
+                  </div>`
+                : ''
+            }
+
             <div class="filter-bar">
               <div class="filter-pills" role="group" aria-label="Menu categories">
                 <button type="button" class="filter-pill ${selectedCategory === 'ALL' ? 'active' : ''}" data-cat="ALL">All Items (${allItems.length})</button>
@@ -213,7 +227,27 @@ export function renderRestaurantDetailPage(root, restaurantId) {
               </div>
             </div>
 
-            ${
+            <div id="menu-items-stage"></div>
+          `;
+
+          tabBody.querySelector('[data-closed-reserve]')?.addEventListener('click', () => {
+            activeTab = 'reserve';
+            renderPage();
+          });
+
+          const gridStage = tabBody.querySelector('#menu-items-stage');
+
+          function renderMenuItems() {
+            const filtered = allItems.filter((item) => {
+              const catMatch = selectedCategory === 'ALL' || item.category_id === selectedCategory;
+              const qMatch =
+                !menuSearch ||
+                item.item_name.toLowerCase().includes(menuSearch.toLowerCase()) ||
+                (item.description || '').toLowerCase().includes(menuSearch.toLowerCase());
+              return catMatch && qMatch;
+            });
+
+            gridStage.innerHTML =
               filtered.length === 0
                 ? emptyState(
                     'No dishes match your filter',
@@ -226,7 +260,7 @@ export function renderRestaurantDetailPage(root, restaurantId) {
                       .map(
                         (item) => `
                       <article class="food-card">
-                        <div class="card-media">
+                        <div class="card-media" style="cursor:pointer;" data-open-food="${escapeHtml(item.menu_item_id)}" tabindex="0" role="button" aria-label="Inspect ${escapeHtml(item.item_name)} details">
                           ${
                             item.images?.[0]?.url
                               ? secureImageTag(item.images[0].url, item.item_name)
@@ -244,7 +278,9 @@ export function renderRestaurantDetailPage(root, restaurantId) {
 
                         <div class="card-body flex-col gap-2 flex-1">
                           <div class="flex justify-between items-start gap-2">
-                            <h3 class="card-title">${escapeHtml(item.item_name)}</h3>
+                            <h3 class="card-title">
+                              <button type="button" data-open-food="${escapeHtml(item.menu_item_id)}" style="background:none;border:none;padding:0;text-align:left;color:inherit;font:inherit;cursor:pointer;">${escapeHtml(item.item_name)}</button>
+                            </h3>
                             <span class="food-card-price">${formatCurrency(item.price)}</span>
                           </div>
                           ${
@@ -260,8 +296,8 @@ export function renderRestaurantDetailPage(root, restaurantId) {
                                 type="button"
                                 class="btn btn-primary btn-sm"
                                 data-quick-add="${escapeHtml(item.menu_item_id)}"
-                                ${!item.is_available ? 'disabled' : ''}
-                              >${icons.plus}<span>${item.is_available ? 'Add' : 'Sold Out'}</span></button>
+                                ${!item.is_available || orderingClosed ? 'disabled' : ''}
+                              >${!item.is_available ? '<span>Sold Out</span>' : orderingClosed ? '<span>Closed</span>' : `${icons.plus}<span>Add</span>`}</button>
                             </div>
                           </div>
                         </div>
@@ -269,50 +305,67 @@ export function renderRestaurantDetailPage(root, restaurantId) {
                     `
                       )
                       .join('')}
-                  </div>`
-            }
-          `;
+                  </div>`;
 
-          hydrateSecureImages(tabBody);
+            hydrateSecureImages(gridStage);
+            gridStage.querySelectorAll('[data-open-food]').forEach((trigger) => {
+              const open = () => {
+                const item = allItems.find((i) => i.menu_item_id === trigger.dataset.openFood);
+                if (item) openFoodDetailModal(item);
+              };
+              trigger.addEventListener('click', open);
+              if (trigger.tagName !== 'BUTTON') {
+                trigger.addEventListener('keydown', (e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    open();
+                  }
+                });
+              }
+            });
+            gridStage.querySelectorAll('[data-quick-add]').forEach((btn) => {
+              btn.addEventListener('click', () => {
+                if (orderingClosed) {
+                  showToast('Restaurant is currently closed for immediate ordering.', 'warning');
+                  return;
+                }
+                const item = allItems.find((i) => i.menu_item_id === btn.dataset.quickAdd);
+                if (!item || !item.is_available) return;
+                confirmAndAddCartItem({
+                  restaurantId,
+                  restaurantName: restaurant.restaurant_name,
+                  item,
+                  quantity: 1,
+                });
+              });
+            });
+          }
+
           tabBody.querySelectorAll('[data-cat]').forEach((b) => {
             b.addEventListener('click', () => {
               selectedCategory = b.dataset.cat;
-              renderMenuTab(tabBody);
+              tabBody.querySelectorAll('[data-cat]').forEach((x) => x.classList.toggle('active', x === b));
+              renderMenuItems();
             });
           });
           tabBody.querySelector('#menu-search')?.addEventListener('input', (e) => {
             menuSearch = e.target.value;
-            renderMenuTab(tabBody);
-            const inp = tabBody.querySelector('#menu-search');
-            if (inp) {
-              inp.focus();
-              inp.setSelectionRange(inp.value.length, inp.value.length);
-            }
+            renderMenuItems();
           });
-          tabBody.querySelectorAll('[data-open-food]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-              const item = allItems.find((i) => i.menu_item_id === btn.dataset.openFood);
-              if (item) openFoodDetailModal(item);
-            });
-          });
-          tabBody.querySelectorAll('[data-quick-add]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-              const item = allItems.find((i) => i.menu_item_id === btn.dataset.quickAdd);
-              if (!item || !item.is_available) return;
-              confirmAndAddCartItem({
-                restaurantId,
-                restaurantName: restaurant.restaurant_name,
-                item,
-                quantity: 1,
-              });
-            });
-          });
+
+          renderMenuItems();
         }
 
         // ------------------------------------------------------------------
         // Food Item Detail Modal (real fields only — never invented)
         // ------------------------------------------------------------------
         async function openFoodDetailModal(item) {
+          const isDineInCart =
+            store.state.cart.restaurantId === restaurantId &&
+            store.state.cart.mode === 'DINE_IN' &&
+            Boolean(store.state.cart.reservationId);
+          const orderingClosed = isClosedNow && !isDineInCart;
+
           const dialog = openModal({
             title: item.item_name,
             size: 'lg',
@@ -349,9 +402,13 @@ export function renderRestaurantDetailPage(root, restaurantId) {
                     ? `<p class="text-sm text-secondary">${escapeHtml(item.description)}</p>`
                     : ''
                 }
+
                 ${
-                  item.ingredients
-                    ? `<div class="card card-muted"><div class="card-body" style="padding:0.9rem;"><strong class="text-xs text-muted" style="text-transform:uppercase;letter-spacing:0.04em;">Listed Ingredients</strong><p class="text-sm mt-1">${escapeHtml(item.ingredients)}</p></div></div>`
+                  orderingClosed
+                    ? `<div class="alert alert-danger text-sm">
+                        <span class="alert-icon">${icons.clock}</span>
+                        <div><strong>Restaurant Currently Closed (${escapeHtml(todayHours.label)}):</strong> Ordering is unavailable until the restaurant reopens.</div>
+                      </div>`
                     : ''
                 }
 
@@ -359,10 +416,10 @@ export function renderRestaurantDetailPage(root, restaurantId) {
                   <div class="card-body flex justify-between items-center flex-wrap gap-3" style="padding:1rem;">
                     <div class="flex items-center gap-3">
                       <label class="form-label" for="food-qty">Quantity</label>
-                      <input id="food-qty" type="number" min="1" max="50" value="1" class="input tabular-nums" style="width:88px;" ${!item.is_available ? 'disabled' : ''} />
+                      <input id="food-qty" type="number" min="1" max="50" value="1" class="input tabular-nums" style="width:88px;" ${!item.is_available || orderingClosed ? 'disabled' : ''} />
                     </div>
-                    <button type="button" class="btn btn-primary" id="add-food-cart-btn" ${!item.is_available ? 'disabled' : ''}>
-                      ${icons.bag}<span>${item.is_available ? 'Add to Cart' : 'Currently Unavailable'}</span>
+                    <button type="button" class="btn btn-primary" id="add-food-cart-btn" ${!item.is_available || orderingClosed ? 'disabled' : ''}>
+                      ${icons.bag}<span>${!item.is_available ? 'Currently Unavailable' : orderingClosed ? 'Restaurant Closed' : 'Add to Cart'}</span>
                     </button>
                   </div>
                 </div>
@@ -527,13 +584,33 @@ export function renderRestaurantDetailPage(root, restaurantId) {
 
           const resultsEl = tabBody.querySelector('#avail-results');
           const confirmEl = tabBody.querySelector('#res-confirm-panel');
+          const stepperEl = tabBody.querySelector('.progress-stepper');
+
+          function syncStepper() {
+            if (!stepperEl) return;
+            const currentStep = selectedTableId ? 3 : lastCheckedTables ? 2 : 1;
+            const items = stepperEl.querySelectorAll('.progress-step');
+            items.forEach((li, idx) => {
+              const num = idx + 1;
+              li.classList.toggle('is-done', currentStep > num);
+              li.classList.toggle('is-current', currentStep === num);
+              if (currentStep === num) li.setAttribute('aria-current', 'step');
+              else li.removeAttribute('aria-current');
+              const dot = li.querySelector('.progress-dot');
+              if (dot) dot.innerHTML = currentStep > num ? icons.check : String(num);
+            });
+          }
 
           function renderTablesAndConfirm() {
+            syncStepper();
             if (!lastCheckedTables) return;
 
             if (lastCheckedTables.closure_blocked) {
-              resultsEl.innerHTML = `<div class="alert alert-danger" role="alert"><span class="alert-icon">${icons.alert}</span><div><strong>Scheduled Closure:</strong> This restaurant is closed during the selected date and time. Please pick another slot.</div></div>`;
-              confirmEl.innerHTML = `<p class="text-sm text-muted">No tables are available during a scheduled closure.</p>`;
+              const reasonText =
+                lastCheckedTables.availability_blocked_reason ||
+                'This restaurant is closed during the selected date and time. Please pick another slot.';
+              resultsEl.innerHTML = `<div class="alert alert-danger" role="alert"><span class="alert-icon">${icons.alert}</span><div><strong>Unavailable Time Slot:</strong> ${escapeHtml(reasonText)}</div></div>`;
+              confirmEl.innerHTML = `<p class="text-sm text-muted">Choose a time within operating hours on the left to see open tables.</p>`;
               return;
             }
 
@@ -614,8 +691,10 @@ export function renderRestaurantDetailPage(root, restaurantId) {
 
             resultsEl.querySelectorAll('[data-pick-table]').forEach((card) => {
               card.addEventListener('click', () => {
+                const existingNotes = confirmEl.querySelector('#res-notes');
+                if (existingNotes) reservationNotesDraft = existingNotes.value;
                 selectedTableId = card.dataset.pickTable;
-                renderReservationTab(tabBody);
+                renderTablesAndConfirm();
               });
             });
 
@@ -654,7 +733,7 @@ export function renderRestaurantDetailPage(root, restaurantId) {
 
                 <div class="form-group">
                   <label class="form-label" for="res-notes">Special Requests (optional)</label>
-                  <textarea id="res-notes" class="textarea" style="min-block-size:70px;" placeholder="High chair, celebration note, seating preference…"></textarea>
+                  <textarea id="res-notes" class="textarea" style="min-block-size:70px;" placeholder="High chair, celebration note, seating preference…">${escapeHtml(reservationNotesDraft)}</textarea>
                 </div>
 
                 <div class="alert alert-warning text-xs">
@@ -732,6 +811,9 @@ export function renderRestaurantDetailPage(root, restaurantId) {
               }
             }
 
+            confirmEl.querySelector('#res-notes')?.addEventListener('input', (e) => {
+              reservationNotesDraft = e.target.value;
+            });
             confirmEl.querySelector('#btn-reserve-only')?.addEventListener('click', () => submitReservation(false));
             confirmEl.querySelector('#btn-reserve-preorder')?.addEventListener('click', () => submitReservation(true));
           }

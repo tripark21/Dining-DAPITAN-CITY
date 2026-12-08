@@ -25,10 +25,25 @@ export function showToast(message, type = 'info', durationMs = 4500) {
 
   const dismiss = () => {
     if (toast.parentNode) toast.parentNode.removeChild(toast);
+    if (root.children.length === 0 && typeof root.hidePopover === 'function') {
+      try {
+        if (root.matches(':popover-open')) root.hidePopover();
+      } catch {
+        // ignore
+      }
+    }
   };
   toast.querySelector('button')?.addEventListener('click', dismiss);
 
   root.appendChild(toast);
+  if (typeof root.showPopover === 'function') {
+    try {
+      if (root.matches(':popover-open')) root.hidePopover();
+      root.showPopover();
+    } catch {
+      // Fallback to fixed z-index positioning
+    }
+  }
   if (durationMs > 0) {
     setTimeout(dismiss, durationMs);
   }

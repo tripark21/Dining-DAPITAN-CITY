@@ -65,8 +65,14 @@ export function buildRestaurantNavGroups(role) {
     {
       title: 'Business & Team',
       items: [
-        { href: `#/${prefix}/profile`, label: 'Profile & Permits', icon: icons.store },
-        { href: `#/${prefix}/payment-methods`, label: 'Payment Accounts', icon: icons.file },
+        {
+          href: `#/${prefix}/profile`,
+          label: role === 'RESTAURANT_OWNER' ? 'Profile & Permits' : 'Profile & Photos',
+          icon: icons.store,
+        },
+        ...(role === 'RESTAURANT_OWNER'
+          ? [{ href: `#/${prefix}/payment-methods`, label: 'Payment Accounts', icon: icons.file }]
+          : []),
         { href: `#/${prefix}/staff`, label: 'Staff Members', icon: icons.users },
         { href: `#/${prefix}/reports`, label: 'Reports', icon: icons.chart },
       ],
@@ -188,17 +194,19 @@ export function renderRestaurantDashboardPage(root) {
     activeRoute: `#/${prefix}/dashboard`,
     async renderBody(stage, restaurant) {
       try {
-        const [resData, ordData, payData, menuData] = await Promise.all([
+        const [resData, ordData, payData, menuData, hoursData] = await Promise.all([
           reservationService.listForRestaurant(restaurant.restaurant_id, { page: 1, limit: 100 }),
           orderService.listForRestaurant(restaurant.restaurant_id, { page: 1, limit: 100 }),
           paymentService.listForRestaurant(restaurant.restaurant_id, { page: 1, limit: 100 }),
           menuService.listItems(restaurant.restaurant_id, { include_inactive: 'false' }),
+          restaurantService.getOperatingHours(restaurant.restaurant_id).catch(() => ({ operating_hours: [] })),
         ]);
 
         const reservations = resData.reservations || [];
         const orders = ordData.orders || [];
         const payments = payData.payments || [];
         const menuItems = menuData.items || [];
+        const operatingHours = hoursData?.operating_hours || [];
 
         const nowMs = Date.now();
         const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
@@ -222,24 +230,42 @@ export function renderRestaurantDashboardPage(root) {
           .reduce((sum, p) => sum + Number(p.amount_confirmed || 0), 0);
         const availableMenuCount = menuItems.filter((m) => m.is_available).length;
 
+        const hoursSetupAlert =
+          restaurant.status === 'APPROVED' && operatingHours.length === 0 && !isStaff
+            ? `<div class="alert alert-warning mb-5">
+                <span class="alert-icon">${icons.clock}</span>
+                <div>
+                  <strong>Action Required: Set Your Weekly Operating Hours</strong>
+                  <p class="text-sm mt-1">Customers cannot place orders or table reservations until your operating schedule is configured. <a href="#/${prefix}/hours" class="font-semibold">Configure Hours &amp; Closures →</a></p>
+                </div>
+              </div>`
+            : '';
+
         const approvalAlert =
           restaurant.status !== 'APPROVED'
-            ? `<div class="alert alert-warning mb-5">
+            ? `<div class="alert ${restaurant.status === 'SUSPENDED' || restaurant.status === 'REJECTED' ? 'alert-danger' : 'alert-warning'} mb-5">
                 <span class="alert-icon">${icons.alert}</span>
-                <div>
-                  <strong>Restaurant Application Status: ${escapeHtml(restaurant.status)}</strong>
+                <div class="flex-1">
+                  <strong>Restaurant Status: ${escapeHtml(restaurant.status)}</strong>
                   <p class="text-sm mt-1">
                     ${
                       restaurant.status === 'PENDING'
                         ? 'Your restaurant is awaiting System Administrator approval. Upload your business permits under Profile & Permits if not yet submitted. Unapproved venues are hidden from public discovery.'
+                        : restaurant.status === 'SUSPENDED'
+                        ? `Operations are paused while suspended${restaurant.rejection_reason ? ` (${escapeHtml(restaurant.rejection_reason)})` : ''}. Contact System Administration for reactivation.`
                         : restaurant.rejection_reason
                         ? `Admin Remarks: ${escapeHtml(restaurant.rejection_reason)}`
                         : 'This restaurant is currently not visible in public discovery.'
                     }
                   </p>
+                  ${
+                    restaurant.status === 'REJECTED' && isOwner
+                      ? `<div class="mt-3"><button type="button" class="btn btn-primary btn-sm" id="btn-resubmit-rest">Resubmit Application for Review</button></div>`
+                      : ''
+                  }
                 </div>
               </div>`
-            : '';
+            : hoursSetupAlert;
 
         // ---- ROLE 1: STAFF STREAMLINED SHIFT INTERFACE ----
         if (isStaff) {
@@ -490,22 +516,22 @@ export function renderRestaurantDashboardPage(root) {
             <div class="stat-card">
               <div class="stat-card-top"><span>Approval Status</span><span class="stat-card-icon">${icons.store}</span></div>
               <div class="mt-1">${statusBadge(restaurant.status)}</div>
-              <div class="stat-card-sub">${escapeHtml([restaurant.barangay, restaurant.city].filter(Boolean).join(', '))}</div>
+              <div class="stat-card-sub"><a href="#/owner/profile">Profile &amp; permits →</a></div>
             </div>
             <div class="stat-card">
               <div class="stat-card-top"><span>Reservations</span><span class="stat-card-icon">${icons.calendar}</span></div>
               <div class="stat-card-value">${resData.pagination?.total ?? reservations.length}</div>
-              <div class="stat-card-sub">${pendingRes.length} pending · ${todayReservations.length} today</div>
+              <div class="stat-card-sub">${pendingRes.length} pending · <a href="#/owner/reservations">Review queue →</a></div>
             </div>
             <div class="stat-card">
               <div class="stat-card-top"><span>Food Orders</span><span class="stat-card-icon is-info">${icons.bag}</span></div>
               <div class="stat-card-value">${ordData.pagination?.total ?? orders.length}</div>
-              <div class="stat-card-sub">${pendingOrders.length} pending · ${activeOrders.length} active</div>
+              <div class="stat-card-sub">${pendingOrders.length} pending · <a href="#/owner/orders">Manage orders →</a></div>
             </div>
             <div class="stat-card">
               <div class="stat-card-top"><span>Verified &amp; Cash Total</span><span class="stat-card-icon">${icons.chart}</span></div>
               <div class="stat-card-value is-currency">${formatCurrency(confirmedRevenue)}</div>
-              <div class="stat-card-sub">${awaitingPay.length} proof${awaitingPay.length === 1 ? '' : 's'} awaiting review</div>
+              <div class="stat-card-sub">${awaitingPay.length} awaiting · <a href="#/owner/payments">Review proofs →</a></div>
             </div>
             <div class="stat-card">
               <div class="stat-card-top"><span>Active Menu Items</span><span class="stat-card-icon">${icons.utensils}</span></div>
@@ -617,6 +643,21 @@ export function renderRestaurantDashboardPage(root) {
             </section>
           </div>
         `;
+
+        stage.querySelector('#btn-resubmit-rest')?.addEventListener('click', async (e) => {
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          btn.textContent = 'Resubmitting…';
+          try {
+            await restaurantService.resubmit(restaurant.restaurant_id);
+            showToast('Restaurant application resubmitted for administrator review!', 'success');
+            renderRestaurantDashboardPage(root);
+          } catch (err) {
+            showToast(err.message, 'danger');
+            btn.disabled = false;
+            btn.textContent = 'Resubmit Application for Review';
+          }
+        });
       } catch (err) {
         stage.innerHTML = errorState(err.message);
       }
@@ -749,17 +790,34 @@ export function renderOwnerNewRestaurantPage(root, isFirstOnboarding = false) {
 
           const restId = created.restaurant.restaurant_id;
           const file = fileInput.files?.[0];
+          let permitUploadFailed = null;
           if (file) {
-            await restaurantService.uploadBusinessDocument(restId, {
-              document_type: fd.get('document_type'),
-              file,
-            });
+            try {
+              await restaurantService.uploadBusinessDocument(restId, {
+                document_type: fd.get('document_type'),
+                file,
+              });
+            } catch (uploadErr) {
+              permitUploadFailed = uploadErr;
+            }
           }
 
           store.setActiveRestaurant(restId);
           await authService.hydrateMe();
-          showToast('Restaurant application submitted! Status: PENDING approval.', 'success');
-          window.location.hash = '#/owner/dashboard';
+          if (permitUploadFailed) {
+            showToast(
+              `Restaurant submitted, but permit upload failed (${permitUploadFailed.message}). Please upload your permit under Profile & Permits.`,
+              'warning'
+            );
+            window.location.hash = '#/owner/profile';
+          } else {
+            showToast('Restaurant application submitted! Status: PENDING approval.', 'success');
+            if (window.location.hash === '#/owner/dashboard') {
+              renderRestaurantDashboardPage(root);
+            } else {
+              window.location.hash = '#/owner/dashboard';
+            }
+          }
         } catch (err) {
           errBox.innerHTML = `<div class="alert alert-danger">${escapeHtml(err.message)}</div>`;
           btn.disabled = false;

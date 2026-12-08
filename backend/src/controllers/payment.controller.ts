@@ -116,6 +116,25 @@ export const PaymentController = {
 
     const body = parseBody(uploadProofBodySchema, req.body);
     const customerId = req.user!.userId;
+
+    // P2-04: Validate ownership and eligibility BEFORE uploading bytes to private storage
+    const eligibility = await PaymentModel.findProofEligibility(paymentId);
+    if (!eligibility || eligibility.customer_id !== customerId) {
+      throw new AppError(404, 'Payment record not found.', 'NOT_FOUND');
+    }
+    if (eligibility.method_type !== 'ONLINE') {
+      throw new AppError(400, 'Payment proof uploads apply only to ONLINE payments.');
+    }
+    if (eligibility.order_status === 'CANCELLED' || eligibility.order_status === 'REJECTED') {
+      throw new AppError(400, `Cannot submit proof for a ${eligibility.order_status} order.`);
+    }
+    if (eligibility.status !== 'UNPAID' && eligibility.status !== 'REJECTED') {
+      throw new AppError(
+        400,
+        `Cannot submit payment proof while payment status is ${eligibility.status}.`
+      );
+    }
+
     const stored = await savePrivateFile('payment-proofs', req.file);
 
     try {
@@ -247,7 +266,21 @@ export const PaymentController = {
       if (!member) {
         throw new AppError(403, 'Active membership for this restaurant is required.', 'FORBIDDEN');
       }
+      if (member.restaurantStatus === 'SUSPENDED' || member.restaurantStatus === 'INACTIVE') {
+        throw new AppError(
+          403,
+          `This restaurant is currently ${member.restaurantStatus}. Payment confirmation is disabled.`,
+          'RESTAURANT_SUSPENDED'
+        );
+      }
 
+      if (pay.order_status === 'CANCELLED' || pay.order_status === 'REJECTED') {
+        throw new AppError(
+          400,
+          `Cannot confirm cash payment for a ${pay.order_status} order.`,
+          'INVALID_ORDER_STATUS'
+        );
+      }
       if (pay.method_type !== 'CASH') {
         throw new AppError(400, 'Cash confirmation applies only to CASH payments.');
       }

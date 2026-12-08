@@ -15,7 +15,7 @@ export const createOrderSchema = z.object({
   delivery_address_id: z.string().uuid().optional().nullable(),
   customer_notes: z.string().trim().max(1000).optional().nullable(),
   items: z.array(orderItemInputSchema).min(1, 'Order must contain at least one item.').max(100),
-  payment_method_type: z.enum(['CASH', 'ONLINE']).optional(),
+  payment_method_type: z.enum(['CASH', 'ONLINE']),
   restaurant_payment_method_id: z.string().uuid().optional().nullable(),
 });
 

@@ -151,14 +151,72 @@ export const ReservationModel = {
       restaurant_id: string;
       customer_id: string;
       status: ReservationStatus;
+      starts_at: string;
+      ends_at: string;
     }>(
-      `SELECT reservation_id, restaurant_id, customer_id, status
+      `SELECT reservation_id, restaurant_id, customer_id, status, starts_at, ends_at
        FROM reservations
        WHERE reservation_id = $1
        FOR UPDATE`,
       [reservationId]
     );
     return res.rows[0] ?? null;
+  },
+
+  async listUpcomingActiveForRestaurant(restaurantId: string) {
+    const res = await query<{ reservation_id: string; starts_at: string; ends_at: string }>(
+      `SELECT reservation_id, starts_at, ends_at
+       FROM reservations
+       WHERE restaurant_id = $1
+         AND status IN ('PENDING', 'CONFIRMED')
+         AND ends_at > now()`,
+      [restaurantId]
+    );
+    return res.rows;
+  },
+
+  async countActiveOverlappingForRestaurant(
+    restaurantId: string,
+    startsAt: string,
+    endsAt: string
+  ): Promise<number> {
+    const res = await query<{ total: string }>(
+      `SELECT COUNT(*)::text AS total
+       FROM reservations
+       WHERE restaurant_id = $1
+         AND status IN ('PENDING', 'CONFIRMED')
+         AND tstzrange(starts_at, ends_at, '[)') && tstzrange($2::timestamptz, $3::timestamptz, '[)')`,
+      [restaurantId, startsAt, endsAt]
+    );
+    return Number(res.rows[0]?.total ?? 0);
+  },
+
+  async countUpcomingActiveForTable(tableId: string): Promise<number> {
+    const res = await query<{ total: string }>(
+      `SELECT COUNT(*)::text AS total
+       FROM reservations
+       WHERE table_id = $1
+         AND status IN ('PENDING', 'CONFIRMED')
+         AND ends_at > now()`,
+      [tableId]
+    );
+    return Number(res.rows[0]?.total ?? 0);
+  },
+
+  async countUpcomingActiveForTableExceedingCapacity(
+    tableId: string,
+    maxCapacity: number
+  ): Promise<number> {
+    const res = await query<{ total: string }>(
+      `SELECT COUNT(*)::text AS total
+       FROM reservations
+       WHERE table_id = $1
+         AND status IN ('PENDING', 'CONFIRMED')
+         AND ends_at > now()
+         AND guest_count > $2`,
+      [tableId, maxCapacity]
+    );
+    return Number(res.rows[0]?.total ?? 0);
   },
 
   async updateStatus(
@@ -201,11 +259,14 @@ export const ReservationModel = {
            admin_intervention_reason = $2,
            updated_at = now()
        WHERE status = 'PENDING'
-         AND created_at < now() - ($3::int * interval '1 minute')
+         AND (
+           created_at < now() - ($3::int * interval '1 minute')
+           OR starts_at <= now()
+         )
        RETURNING reservation_id, customer_id, restaurant_id`,
       [
         adminId,
-        `Expired unconfirmed pending reservation older than ${expiryMinutes} minutes per policy`,
+        `Expired unconfirmed pending reservation older than ${expiryMinutes} minutes or past start time per policy`,
         expiryMinutes,
       ]
     );

@@ -25,12 +25,14 @@ export const TableModel = {
 
     let availabilitySelect = 'NULL::boolean AS is_available';
     if (options.startsAt && options.endsAt) {
-      params.push(options.startsAt, options.endsAt);
-      const startIdx = params.length - 1;
-      const endIdx = params.length;
-      availabilitySelect = options.closureBlocked
-        ? 'false AS is_available'
-        : `fn_table_is_available(rt.table_id, $${startIdx}::timestamptz, $${endIdx}::timestamptz, NULL) AS is_available`;
+      if (options.closureBlocked) {
+        availabilitySelect = 'false AS is_available';
+      } else {
+        params.push(options.startsAt, options.endsAt);
+        const startIdx = params.length - 1;
+        const endIdx = params.length;
+        availabilitySelect = `fn_table_is_available(rt.table_id, $${startIdx}::timestamptz, $${endIdx}::timestamptz, NULL) AS is_available`;
+      }
     }
 
     const tablesRes = await query<{ table_id: string } & Record<string, unknown>>(

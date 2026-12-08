@@ -30,27 +30,39 @@ import { hydrateSecureImages, secureImageTag } from '../components/secureMedia.j
 
 function restaurantCardHtml(r) {
   const addr = [r.address_line, r.barangay, r.city].filter(Boolean).join(', ');
+  const href = `#/restaurants/${escapeHtml(r.restaurant_id)}`;
+  const openStatus = getTodayOperatingSummary(r.operating_hours || [], r.upcoming_closures || []);
+  const statusPill = openStatus
+    ? openStatus.isClosed
+      ? `<span class="badge badge-danger" style="background:rgba(255,255,255,0.95);">Closed Now</span>`
+      : `<span class="badge badge-success" style="background:rgba(255,255,255,0.94);">Open Now</span>`
+    : `<span class="badge badge-success" style="background:rgba(255,255,255,0.92);">Approved</span>`;
   return `
     <article class="restaurant-card">
-      <div class="card-media">
+      <a href="${href}" class="card-media" style="text-decoration:none;" aria-label="View ${escapeHtml(r.restaurant_name)}">
         ${
           r.cover_image_url
             ? secureImageTag(r.cover_image_url, r.restaurant_name)
             : `<div class="card-media-placeholder">${icons.store}<span>${escapeHtml(r.restaurant_name)}</span></div>`
         }
         <div class="card-media-overlay">
-          <span class="badge badge-success" style="background:rgba(255,255,255,0.92);">Approved</span>
+          ${statusPill}
           ${ratingBadge(r.average_rating, r.review_count)}
         </div>
-      </div>
+      </a>
       <div class="card-body flex-col gap-3 flex-1">
         <div>
           <h3 class="card-title">
-            <a href="#/restaurants/${escapeHtml(r.restaurant_id)}" style="color:var(--color-text);">${escapeHtml(r.restaurant_name)}</a>
+            <a href="${href}" style="color:var(--color-text);">${escapeHtml(r.restaurant_name)}</a>
           </h3>
           <p class="text-sm text-secondary line-clamp-2 mt-1">
             ${escapeHtml(r.description || 'Approved dining destination in Dapitan City.')}
           </p>
+          ${
+            openStatus
+              ? `<div class="text-xs font-semibold mt-2 ${openStatus.isClosed ? 'text-danger' : 'text-success'}">${escapeHtml(openStatus.label)}</div>`
+              : ''
+          }
         </div>
 
         <div class="text-xs text-muted flex items-start gap-1 mt-auto">
@@ -229,11 +241,21 @@ export function renderLandingHomePage(root) {
         // Fetch real available dishes from up to 4 approved restaurants (no fabricated data)
         const menuBatches = await Promise.all(
           restaurants.slice(0, 4).map(async (r) => {
+            const restOpenStatus = getTodayOperatingSummary(
+              r.operating_hours || [],
+              r.upcoming_closures || []
+            );
+            const isClosedNow = Boolean(restOpenStatus?.isClosed);
             try {
               const mData = await menuService.listItems(r.restaurant_id);
               return (mData.items || [])
                 .filter((i) => i.is_available)
-                .map((i) => ({ ...i, restaurant_id: r.restaurant_id, restaurant_name: r.restaurant_name }));
+                .map((i) => ({
+                  ...i,
+                  restaurant_id: r.restaurant_id,
+                  restaurant_name: r.restaurant_name,
+                  is_closed_now: isClosedNow,
+                }));
             } catch {
               return [];
             }
@@ -253,16 +275,18 @@ export function renderLandingHomePage(root) {
                 .map(
                   (item) => `
                 <article class="food-card">
-                  <div class="card-media" style="aspect-ratio:16/10;">
+                  <a href="#/restaurants/${escapeHtml(item.restaurant_id)}" class="card-media" style="aspect-ratio:16/10;text-decoration:none;" aria-label="View ${escapeHtml(item.item_name)} at ${escapeHtml(item.restaurant_name)}">
                     ${
                       item.images?.[0]?.url
                         ? secureImageTag(item.images[0].url, item.item_name)
                         : `<div class="card-media-placeholder">${icons.utensils}<span>${escapeHtml(item.item_name)}</span></div>`
                     }
-                  </div>
+                  </a>
                   <div class="card-body flex-col gap-2 flex-1" style="padding:1rem;">
                     <div class="flex justify-between items-start gap-2">
-                      <h3 class="card-title" style="font-size:0.96rem;">${escapeHtml(item.item_name)}</h3>
+                      <h3 class="card-title" style="font-size:0.96rem;">
+                        <a href="#/restaurants/${escapeHtml(item.restaurant_id)}" style="color:var(--color-text);">${escapeHtml(item.item_name)}</a>
+                      </h3>
                       <span class="food-card-price">${formatCurrency(item.price)}</span>
                     </div>
                     <a href="#/restaurants/${escapeHtml(item.restaurant_id)}" class="text-xs text-primary font-semibold">
@@ -280,7 +304,8 @@ export function renderLandingHomePage(root) {
                         class="btn btn-subtle btn-sm"
                         data-home-add="${escapeHtml(item.menu_item_id)}"
                         data-rest-id="${escapeHtml(item.restaurant_id)}"
-                      >${icons.plus}<span>Add</span></button>
+                        ${item.is_closed_now ? 'disabled' : ''}
+                      >${item.is_closed_now ? '<span>Closed</span>' : `${icons.plus}<span>Add</span>`}</button>
                     </div>
                   </div>
                 </article>
@@ -293,7 +318,7 @@ export function renderLandingHomePage(root) {
           dishStage.querySelectorAll('[data-home-add]').forEach((btn) => {
             btn.addEventListener('click', () => {
               const dish = realDishes.find((d) => d.menu_item_id === btn.dataset.homeAdd);
-              if (!dish) return;
+              if (!dish || dish.is_closed_now) return;
               confirmAndAddCartItem({
                 restaurantId: dish.restaurant_id,
                 restaurantName: dish.restaurant_name,
@@ -503,10 +528,10 @@ async function openRestaurantPreviewModal(restaurantId) {
     const r = detail.restaurant;
     const cover = (detail.images || []).find((i) => i.image_type === 'COVER') || detail.images?.[0];
     const hours = detail.operating_hours || [];
-    const todayHours = getTodayOperatingSummary(hours);
+    const todayHours = getTodayOperatingSummary(hours, detail.upcoming_closures || []);
     const reviews = revData.reviews || [];
 
-    const titleEl = dialog.querySelector('#dd-modal-title');
+    const titleEl = dialog.querySelector('.modal-title');
     if (titleEl) titleEl.textContent = r.restaurant_name;
 
     dialog.querySelector('.modal-body').innerHTML = `

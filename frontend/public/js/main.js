@@ -2,7 +2,7 @@ import { getDefaultHomeForRole } from './core/format.js';
 import { store } from './core/store.js';
 import { authService } from './services/authService.js';
 import { notificationService } from './services/notificationService.js';
-import { closeModal } from './components/modal.js';
+import { closeAllModals } from './components/modal.js';
 import { closeDrawer } from './components/notificationsPanel.js';
 import {
   renderAdminAuditLogsPage,
@@ -63,7 +63,7 @@ function requireAuth(allowedRoles = null) {
 }
 
 function route() {
-  closeModal();
+  closeAllModals();
   closeDrawer();
 
   if (store.state.user) {

@@ -160,8 +160,15 @@ function buildMultipartBody(
   };
 }
 
-function mockAuthUser(userId: string, role: AccountRole) {
-  const token = signAccessToken(userId, role);
+const ALL_WEEK_OPEN_HOURS = [0, 1, 2, 3, 4, 5, 6].map((day_of_week) => ({
+  day_of_week,
+  opens_at: '00:00:00',
+  closes_at: '23:59:00',
+  is_closed: false,
+}));
+
+function mockAuthUser(userId: string, role: AccountRole, tokenVersion = 1) {
+  const token = signAccessToken(userId, role, tokenVersion);
   vi.spyOn(UserModel, 'findActiveAuthUser').mockResolvedValue({
     userId,
     role,
@@ -169,6 +176,7 @@ function mockAuthUser(userId: string, role: AccountRole) {
     mobileNumber: '+639171234567',
     firstName: 'Test',
     lastName: role,
+    tokenVersion,
   });
   return token;
 }
@@ -328,6 +336,7 @@ describe('MVC Architecture Unit & Route-Wiring Tests', () => {
   describe('Verification MVC flow (Multer upload + rollback cleanup)', () => {
     it('uploads identity document and returns formatted download_url', async () => {
       const token = mockAuthUser(UUID_1, 'CUSTOMER');
+      vi.spyOn(VerificationModel, 'findLatestStatus').mockResolvedValue(null);
       vi.spyOn(storageService, 'savePrivateFile').mockResolvedValue({
         storageKey: 'identity-documents/mock.png',
         originalFilename: 'id.png',
@@ -375,6 +384,7 @@ describe('MVC Architecture Unit & Route-Wiring Tests', () => {
 
     it('cleans up private file if DB persistence throws', async () => {
       const token = mockAuthUser(UUID_1, 'CUSTOMER');
+      vi.spyOn(VerificationModel, 'findLatestStatus').mockResolvedValue(null);
       vi.spyOn(storageService, 'savePrivateFile').mockResolvedValue({
         storageKey: 'identity-documents/rollback.png',
         originalFilename: 'id.png',
@@ -549,7 +559,9 @@ describe('MVC Architecture Unit & Route-Wiring Tests', () => {
       const token = mockAuthUser(UUID_1, 'CUSTOMER');
       mockWithTransaction();
 
-      vi.spyOn(RestaurantModel, 'listOperatingHoursForValidation').mockResolvedValue([]);
+      vi.spyOn(RestaurantModel, 'listOperatingHoursForValidation').mockResolvedValue(
+        ALL_WEEK_OPEN_HOURS
+      );
       vi.spyOn(RestaurantModel, 'findOverlappingClosure').mockResolvedValue(null);
       const spSpy = vi
         .spyOn(ReservationModel, 'callCreateReservation')
@@ -590,6 +602,10 @@ describe('MVC Architecture Unit & Route-Wiring Tests', () => {
       const token = mockAuthUser(UUID_1, 'CUSTOMER');
       mockWithTransaction();
 
+      vi.spyOn(RestaurantModel, 'listOperatingHoursForValidation').mockResolvedValue(
+        ALL_WEEK_OPEN_HOURS
+      );
+      vi.spyOn(RestaurantModel, 'findOverlappingClosure').mockResolvedValue(null);
       vi.spyOn(DeliveryAddressModel, 'findCityProvinceByCustomer').mockResolvedValue({
         city: 'Dapitan City',
         province: 'Zamboanga del Norte',
@@ -648,6 +664,63 @@ describe('MVC Architecture Unit & Route-Wiring Tests', () => {
       expect(res.body.items[0].line_total).toBe(300);
       expect(res.body.delivery_record.status).toBe('PENDING');
       expect(res.body.payment.amount_expected).toBe(350);
+    });
+
+    it('blocks TAKEOUT orders when the restaurant is closed today or under an active closure', async () => {
+      const token = mockAuthUser(UUID_1, 'CUSTOMER');
+      mockWithTransaction();
+
+      // Case 1: All days marked closed in operating hours
+      vi.spyOn(RestaurantModel, 'listOperatingHoursForValidation').mockResolvedValue(
+        [0, 1, 2, 3, 4, 5, 6].map((day_of_week) => ({
+          day_of_week,
+          opens_at: '09:00:00',
+          closes_at: '21:00:00',
+          is_closed: true,
+        }))
+      );
+      const spSpy = vi.spyOn(OrderModel, 'callCreateOrder').mockResolvedValue(UUID_4);
+
+      const closedDayRes = await dispatch(app, {
+        method: 'POST',
+        path: '/api/v1/orders',
+        headers: { Authorization: `Bearer ${token}` },
+        body: {
+          restaurant_id: UUID_2,
+          order_type: 'TAKEOUT',
+          fulfillment: 'PICKUP',
+          items: [{ menu_item_id: UUID_3, quantity: 1 }],
+          payment_method_type: 'CASH',
+        },
+      });
+      expect(closedDayRes.status).toBe(400);
+      expect(closedDayRes.body.error.code).toBe('RESTAURANT_CLOSED');
+      expect(spSpy).not.toHaveBeenCalled();
+
+      // Case 2: Open hours but active scheduled temporary closure right now
+      vi.spyOn(RestaurantModel, 'listOperatingHoursForValidation').mockResolvedValue(
+        ALL_WEEK_OPEN_HOURS
+      );
+      vi.spyOn(RestaurantModel, 'findOverlappingClosure').mockResolvedValue({
+        reason: 'Private holiday event',
+      });
+
+      const closureRes = await dispatch(app, {
+        method: 'POST',
+        path: '/api/v1/orders',
+        headers: { Authorization: `Bearer ${token}` },
+        body: {
+          restaurant_id: UUID_2,
+          order_type: 'TAKEOUT',
+          fulfillment: 'PICKUP',
+          items: [{ menu_item_id: UUID_3, quantity: 1 }],
+          payment_method_type: 'CASH',
+        },
+      });
+      expect(closureRes.status).toBe(400);
+      expect(closureRes.body.error.code).toBe('RESTAURANT_CLOSED');
+      expect(closureRes.body.error.message).toContain('Private holiday event');
+      expect(spSpy).not.toHaveBeenCalled();
     });
 
     it('reviews payment proof via sp_review_payment_proof and notifies customer', async () => {
@@ -789,6 +862,7 @@ describe('MVC Architecture Unit & Route-Wiring Tests', () => {
         restaurant_id: UUID_2,
         status: 'CANCELLED',
       });
+      vi.spyOn(OrderModel, 'adminCancelActiveDineInByReservation').mockResolvedValue([]);
       const notifyUserSpy = vi.spyOn(NotificationModel, 'create').mockResolvedValue(undefined);
       const notifyRestSpy = vi
         .spyOn(NotificationModel, 'notifyRestaurantMembers')
@@ -964,6 +1038,297 @@ describe('MVC Architecture Unit & Route-Wiring Tests', () => {
         (env as { dbPoolMode: string }).dbPoolMode = originalMode;
         await poolModule.closePool();
       }
+    });
+  });
+
+  describe('QA Security & Policy Hardening Regression Tests (P0 & P1)', () => {
+    it('[P0-02] blocks RESTAURANT_STAFF and RESTAURANT_MANAGER from viewing business permits', async () => {
+      const staffToken = mockAuthUser(UUID_1, 'RESTAURANT_STAFF');
+      vi.spyOn(RestaurantModel, 'findActiveMembership').mockResolvedValue(null);
+
+      const staffRes = await dispatch(app, {
+        method: 'GET',
+        path: `/api/v1/restaurants/${UUID_2}/business-documents`,
+        headers: { Authorization: `Bearer ${staffToken}` },
+      });
+      expect(staffRes.status).toBe(403);
+
+      const mgrToken = mockAuthUser(UUID_3, 'RESTAURANT_MANAGER');
+      const mgrRes = await dispatch(app, {
+        method: 'GET',
+        path: `/api/v1/restaurants/${UUID_2}/business-documents`,
+        headers: { Authorization: `Bearer ${mgrToken}` },
+      });
+      expect(mgrRes.status).toBe(403);
+    });
+
+    it('[P0-03] blocks RESTAURANT_MANAGER from modifying restaurant payment accounts', async () => {
+      const mgrToken = mockAuthUser(UUID_1, 'RESTAURANT_MANAGER');
+      vi.spyOn(RestaurantModel, 'findActiveMembership').mockResolvedValue(null);
+
+      const res = await dispatch(app, {
+        method: 'POST',
+        path: `/api/v1/restaurants/${UUID_2}/payment-methods`,
+        headers: { Authorization: `Bearer ${mgrToken}` },
+        body: { provider_name: 'GCash', account_name: 'Rogue', account_number_masked: '09170001111' },
+      });
+      expect(res.status).toBe(403);
+    });
+
+    it('[P0-04] enforces Dapitan City delivery coverage on address save & locks active-order addresses', async () => {
+      const token = mockAuthUser(UUID_1, 'CUSTOMER');
+
+      const outOfArea = await dispatch(app, {
+        method: 'POST',
+        path: '/api/v1/delivery-addresses',
+        headers: { Authorization: `Bearer ${token}` },
+        body: {
+          recipient_name: 'Ana Cruz',
+          recipient_mobile: '09171234567',
+          address_line: '123 Ayala Ave',
+          city: 'Makati City',
+          province: 'Metro Manila',
+        },
+      });
+      expect(outOfArea.status).toBe(400);
+
+      mockWithTransaction();
+      vi.spyOn(DeliveryAddressModel, 'findByIdAndCustomerForUpdate').mockResolvedValue({
+        delivery_address_id: UUID_2,
+        city: 'Dapitan City',
+        province: 'Zamboanga del Norte',
+      });
+      vi.spyOn(DeliveryAddressModel, 'isReferencedByActiveOrders').mockResolvedValue(true);
+
+      const lockedEdit = await dispatch(app, {
+        method: 'PATCH',
+        path: `/api/v1/delivery-addresses/${UUID_2}`,
+        headers: { Authorization: `Bearer ${token}` },
+        body: { city: 'Dipolog City' },
+      });
+      expect(lockedEdit.status).toBe(409);
+      expect(lockedEdit.body.error.code).toBe('ADDRESS_LOCKED_BY_ACTIVE_ORDER');
+    });
+
+    it('[P0-05] revokes stale JWTs via token_version and supports POST /auth/logout', async () => {
+      const staleToken = signAccessToken(UUID_1, 'CUSTOMER', 1);
+      vi.spyOn(UserModel, 'findActiveAuthUser').mockResolvedValue({
+        userId: UUID_1,
+        role: 'CUSTOMER',
+        email: 'c@example.com',
+        mobileNumber: null,
+        firstName: 'Ana',
+        lastName: 'Cruz',
+        tokenVersion: 2,
+      });
+
+      const revokedRes = await dispatch(app, {
+        method: 'GET',
+        path: '/api/v1/auth/me',
+        headers: { Authorization: `Bearer ${staleToken}` },
+      });
+      expect(revokedRes.status).toBe(401);
+      expect(revokedRes.body.error.code).toBe('TOKEN_REVOKED');
+
+      const freshToken = mockAuthUser(UUID_1, 'CUSTOMER', 2);
+      const incSpy = vi.spyOn(UserModel, 'incrementTokenVersion').mockResolvedValue(3);
+      const logoutRes = await dispatch(app, {
+        method: 'POST',
+        path: '/api/v1/auth/logout',
+        headers: { Authorization: `Bearer ${freshToken}` },
+      });
+      expect(logoutRes.status).toBe(200);
+      expect(incSpy).toHaveBeenCalledWith(UUID_1);
+    });
+
+    it('[P0-06] requires payment_method_type on order creation & blocks preparing unpaid ONLINE orders', async () => {
+      const custToken = mockAuthUser(UUID_1, 'CUSTOMER');
+      const missingPayRes = await dispatch(app, {
+        method: 'POST',
+        path: '/api/v1/orders',
+        headers: { Authorization: `Bearer ${custToken}` },
+        body: {
+          restaurant_id: UUID_2,
+          order_type: 'TAKEOUT',
+          fulfillment: 'PICKUP',
+          items: [{ menu_item_id: UUID_3, quantity: 1 }],
+        },
+      });
+      expect(missingPayRes.status).toBe(400);
+      expect(missingPayRes.body.error.code).toBe('VALIDATION_ERROR');
+
+      const staffToken = mockAuthUser(UUID_3, 'RESTAURANT_STAFF');
+      mockWithTransaction();
+      vi.spyOn(OrderModel, 'findForUpdate').mockResolvedValue({
+        order_id: UUID_4,
+        order_number: 'ORD-99',
+        restaurant_id: UUID_2,
+        customer_id: UUID_1,
+        fulfillment: 'PICKUP',
+        status: 'CONFIRMED',
+      });
+      vi.spyOn(RestaurantModel, 'findActiveMembership').mockResolvedValue({
+        membershipId: UUID_5,
+        restaurantId: UUID_2,
+        memberRole: 'RESTAURANT_STAFF',
+        restaurantStatus: 'APPROVED',
+      });
+      vi.spyOn(PaymentModel, 'findLatestActiveForOrder').mockResolvedValue({
+        payment_id: UUID_5,
+        method_type: 'ONLINE',
+        status: 'UNPAID',
+      });
+
+      const prepRes = await dispatch(app, {
+        method: 'PATCH',
+        path: `/api/v1/orders/${UUID_4}/status`,
+        headers: { Authorization: `Bearer ${staffToken}` },
+        body: { status: 'PREPARING' },
+      });
+      expect(prepRes.status).toBe(400);
+      expect(prepRes.body.error.code).toBe('PAYMENT_NOT_VERIFIED');
+    });
+
+    it('[P1-02] blocks cash confirmation on CANCELLED orders', async () => {
+      const staffToken = mockAuthUser(UUID_1, 'RESTAURANT_STAFF');
+      mockWithTransaction();
+      vi.spyOn(PaymentModel, 'findForCashConfirmation').mockResolvedValue({
+        payment_id: UUID_4,
+        restaurant_id: UUID_2,
+        method_type: 'CASH',
+        status: 'UNPAID',
+        amount_expected: '250.00',
+        customer_id: UUID_3,
+        order_number: 'ORD-77',
+        order_status: 'CANCELLED',
+      });
+      vi.spyOn(RestaurantModel, 'findActiveMembership').mockResolvedValue({
+        membershipId: UUID_5,
+        restaurantId: UUID_2,
+        memberRole: 'RESTAURANT_STAFF',
+        restaurantStatus: 'APPROVED',
+      });
+
+      const res = await dispatch(app, {
+        method: 'POST',
+        path: `/api/v1/payments/${UUID_4}/confirm-cash`,
+        headers: { Authorization: `Bearer ${staffToken}` },
+        body: { amount_confirmed: 250 },
+      });
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('INVALID_ORDER_STATUS');
+    });
+
+    it('[P1-03] freezes operational mutations on SUSPENDED restaurants', async () => {
+      const ownerToken = mockAuthUser(UUID_1, 'RESTAURANT_OWNER');
+      vi.spyOn(RestaurantModel, 'findActiveMembership').mockResolvedValue({
+        membershipId: UUID_3,
+        restaurantId: UUID_2,
+        memberRole: 'RESTAURANT_OWNER',
+        restaurantStatus: 'SUSPENDED',
+      });
+
+      const res = await dispatch(app, {
+        method: 'POST',
+        path: `/api/v1/restaurants/${UUID_2}/menu/categories`,
+        headers: { Authorization: `Bearer ${ownerToken}` },
+        body: { category_name: 'Blocked Category' },
+      });
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('RESTAURANT_SUSPENDED');
+    });
+
+    it('[P1-05] fails closed on TAKEOUT orders when restaurant has 0 operating hours configured', async () => {
+      const token = mockAuthUser(UUID_1, 'CUSTOMER');
+      mockWithTransaction();
+      vi.spyOn(RestaurantModel, 'listOperatingHoursForValidation').mockResolvedValue([]);
+
+      const res = await dispatch(app, {
+        method: 'POST',
+        path: '/api/v1/orders',
+        headers: { Authorization: `Bearer ${token}` },
+        body: {
+          restaurant_id: UUID_2,
+          order_type: 'TAKEOUT',
+          fulfillment: 'PICKUP',
+          items: [{ menu_item_id: UUID_3, quantity: 1 }],
+          payment_method_type: 'CASH',
+        },
+      });
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('RESTAURANT_CLOSED');
+    });
+
+    it('[P1-06] blocks duplicate verification uploads for PENDING or APPROVED customers before storage upload', async () => {
+      const token = mockAuthUser(UUID_1, 'CUSTOMER');
+      vi.spyOn(VerificationModel, 'findLatestStatus').mockResolvedValue('APPROVED');
+      const saveSpy = vi.spyOn(storageService, 'savePrivateFile');
+
+      const form = buildMultipartBody(
+        { document_type: 'PhilSys ID' },
+        { fieldName: 'document', filename: 'id.png', contentType: 'image/png', content: TINY_PNG }
+      );
+
+      const approvedRes = await dispatch(app, {
+        method: 'POST',
+        path: '/api/v1/verifications/documents',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': form.contentType },
+        rawBody: form.buffer,
+      });
+      expect(approvedRes.status).toBe(409);
+      expect(approvedRes.body.error.code).toBe('ALREADY_VERIFIED');
+      expect(saveSpy).not.toHaveBeenCalled();
+
+      vi.spyOn(VerificationModel, 'findLatestStatus').mockResolvedValue('PENDING');
+      const pendingRes = await dispatch(app, {
+        method: 'POST',
+        path: '/api/v1/verifications/documents',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': form.contentType },
+        rawBody: form.buffer,
+      });
+      expect(pendingRes.status).toBe(409);
+      expect(pendingRes.body.error.code).toBe('VERIFICATION_PENDING');
+      expect(saveSpy).not.toHaveBeenCalled();
+    });
+
+    it('[P2-01] prevents staff from prematurely marking future reservations COMPLETED or NO_SHOW', async () => {
+      const staffToken = mockAuthUser(UUID_1, 'RESTAURANT_STAFF');
+      mockWithTransaction();
+      const futureStart = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+      const futureEnd = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
+
+      vi.spyOn(ReservationModel, 'findForUpdate').mockResolvedValue({
+        reservation_id: UUID_4,
+        restaurant_id: UUID_2,
+        customer_id: UUID_3,
+        status: 'CONFIRMED',
+        starts_at: futureStart,
+        ends_at: futureEnd,
+      });
+      vi.spyOn(RestaurantModel, 'findActiveMembership').mockResolvedValue({
+        membershipId: UUID_5,
+        restaurantId: UUID_2,
+        memberRole: 'RESTAURANT_STAFF',
+        restaurantStatus: 'APPROVED',
+      });
+
+      const earlyComplete = await dispatch(app, {
+        method: 'PATCH',
+        path: `/api/v1/reservations/${UUID_4}/status`,
+        headers: { Authorization: `Bearer ${staffToken}` },
+        body: { status: 'COMPLETED' },
+      });
+      expect(earlyComplete.status).toBe(400);
+      expect(earlyComplete.body.error.code).toBe('TOO_EARLY_TO_COMPLETE');
+
+      const earlyNoShow = await dispatch(app, {
+        method: 'PATCH',
+        path: `/api/v1/reservations/${UUID_4}/status`,
+        headers: { Authorization: `Bearer ${staffToken}` },
+        body: { status: 'NO_SHOW' },
+      });
+      expect(earlyNoShow.status).toBe(400);
+      expect(earlyNoShow.body.error.code).toBe('GRACE_PERIOD_ACTIVE');
     });
   });
 });

@@ -54,8 +54,9 @@ export const AuthController = {
       return user;
     });
 
-    const accessToken = signAccessToken(created.user_id, created.role);
-    const refreshToken = signRefreshToken(created.user_id, created.role);
+    const tokenVersion = created.token_version ?? 1;
+    const accessToken = signAccessToken(created.user_id, created.role, tokenVersion);
+    const refreshToken = signRefreshToken(created.user_id, created.role, tokenVersion);
 
     res.status(201).json(
       formatAuthResponse(
@@ -74,19 +75,20 @@ export const AuthController = {
     if (!user) {
       throw new AppError(401, 'Invalid credentials.', 'INVALID_CREDENTIALS');
     }
-    if (!user.is_active) {
-      throw new AppError(403, 'Account is deactivated. Contact support.', 'ACCOUNT_INACTIVE');
-    }
 
     const valid = await verifyPassword(body.password, user.password_hash);
     if (!valid) {
       throw new AppError(401, 'Invalid credentials.', 'INVALID_CREDENTIALS');
     }
+    if (!user.is_active) {
+      throw new AppError(403, 'Account is deactivated. Contact support.', 'ACCOUNT_INACTIVE');
+    }
 
     await UserModel.touchLastLogin(user.user_id);
 
-    const accessToken = signAccessToken(user.user_id, user.role);
-    const refreshToken = signRefreshToken(user.user_id, user.role);
+    const tokenVersion = user.token_version ?? 1;
+    const accessToken = signAccessToken(user.user_id, user.role, tokenVersion);
+    const refreshToken = signRefreshToken(user.user_id, user.role, tokenVersion);
 
     res.json(
       formatAuthResponse(
@@ -105,11 +107,20 @@ export const AuthController = {
     if (!user) {
       throw new AppError(401, 'User account is inactive or no longer exists.', 'UNAUTHORIZED');
     }
+    const currentVersion = user.token_version ?? 1;
+    if ((payload.tv ?? 1) !== currentVersion) {
+      throw new AppError(401, 'Session has been revoked. Please sign in again.', 'TOKEN_REVOKED');
+    }
 
-    const accessToken = signAccessToken(user.user_id, user.role);
-    const refreshToken = signRefreshToken(user.user_id, user.role);
+    const accessToken = signAccessToken(user.user_id, user.role, currentVersion);
+    const refreshToken = signRefreshToken(user.user_id, user.role, currentVersion);
 
     res.json(formatTokenRefreshResponse(accessToken, refreshToken));
+  },
+
+  async logout(req: Request, res: Response): Promise<void> {
+    await UserModel.incrementTokenVersion(req.user!.userId);
+    res.json(formatMessageResponse('Logged out and revoked active sessions.'));
   },
 
   async getMe(req: Request, res: Response): Promise<void> {
@@ -184,8 +195,13 @@ export const AuthController = {
     }
 
     const newHash = await hashPassword(body.new_password);
-    await UserModel.updatePasswordHash(userId, newHash);
+    const nextTokenVersion = await UserModel.updatePasswordHash(userId, newHash);
+    const accessToken = signAccessToken(userId, req.user!.role, nextTokenVersion);
+    const refreshToken = signRefreshToken(userId, req.user!.role, nextTokenVersion);
 
-    res.json(formatMessageResponse('Password updated successfully.'));
+    res.json({
+      ...formatMessageResponse('Password updated successfully. Other active sessions have been signed out.'),
+      ...formatTokenRefreshResponse(accessToken, refreshToken),
+    });
   },
 };

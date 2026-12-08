@@ -57,7 +57,7 @@ export const PaymentMethodController = {
     const stored = req.file ? await savePrivateFile('payment-qr', req.file) : null;
 
     try {
-      const method = await PaymentMethodModel.update(
+      const result = await PaymentMethodModel.update(
         req.user!.userId,
         restaurantId,
         methodId,
@@ -65,12 +65,19 @@ export const PaymentMethodController = {
         stored?.storageKey ?? null
       );
 
-      if (!method) {
+      if (!result) {
+        if (stored) {
+          await deletePrivateFileQuietly(stored.storageKey);
+        }
         throw new AppError(404, 'Payment method not found.', 'NOT_FOUND');
       }
 
+      if (stored && result.previousQrStorageKey && result.previousQrStorageKey !== stored.storageKey) {
+        await deletePrivateFileQuietly(result.previousQrStorageKey);
+      }
+
       res.json({
-        payment_method: formatPaymentMethod(restaurantId, method),
+        payment_method: formatPaymentMethod(restaurantId, result.method),
       });
     } catch (err) {
       if (stored) {

@@ -24,6 +24,9 @@ export async function authenticate(
     if (!user) {
       throw new AppError(401, 'User account is inactive or no longer exists.', 'UNAUTHORIZED');
     }
+    if ((payload.tv ?? 1) !== (user.tokenVersion ?? 1)) {
+      throw new AppError(401, 'Session has been revoked. Please sign in again.', 'TOKEN_REVOKED');
+    }
 
     req.user = user;
     next();
@@ -46,7 +49,7 @@ export async function optionalAuth(
     const token = authHeader.slice(7).trim();
     const payload = verifyAccessToken(token);
     const user = await UserModel.findActiveAuthUser(payload.sub);
-    if (user) {
+    if (user && (payload.tv ?? 1) === (user.tokenVersion ?? 1)) {
       req.user = user;
     }
     next();
@@ -84,7 +87,8 @@ export function requireRestaurantMember(
     'RESTAURANT_MANAGER',
     'RESTAURANT_STAFF',
   ],
-  paramName = 'restaurantId'
+  paramName = 'restaurantId',
+  options: { allowWhenSuspended?: boolean } = {}
 ) {
   return async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
     try {
@@ -104,6 +108,19 @@ export function requireRestaurantMember(
           403,
           'Active authorized membership for this restaurant is required.',
           'FORBIDDEN'
+        );
+      }
+
+      const isMutating = !['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase());
+      if (
+        isMutating &&
+        !options.allowWhenSuspended &&
+        (membership.restaurantStatus === 'SUSPENDED' || membership.restaurantStatus === 'INACTIVE')
+      ) {
+        throw new AppError(
+          403,
+          `This restaurant is currently ${membership.restaurantStatus}. Operational changes are disabled until reactivated by an administrator.`,
+          'RESTAURANT_SUSPENDED'
         );
       }
 

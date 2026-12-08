@@ -1,6 +1,7 @@
 import { createApp } from './app';
 import { env, validateProductionEnv } from './config/env';
 import { closePool, query } from './db/pool';
+import { startPolicyScheduler, stopPolicyScheduler } from './services/scheduler.service';
 
 async function bootstrap() {
   validateProductionEnv();
@@ -11,10 +12,12 @@ async function bootstrap() {
   const app = createApp();
   const server = app.listen(env.port, () => {
     console.log(`Dapitan Dine API listening on port ${env.port} (${env.nodeEnv})`);
+    startPolicyScheduler();
   });
 
   const shutdown = async (signal: string) => {
     console.log(`Received ${signal}. Shutting down gracefully...`);
+    stopPolicyScheduler();
     server.close(async () => {
       await closePool();
       process.exit(0);

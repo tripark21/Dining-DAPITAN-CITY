@@ -3,6 +3,7 @@ import { env } from '../config/env';
 import { withTransaction } from '../db/pool';
 import { AuditLogModel } from '../models/auditLog.model';
 import { OrderModel } from '../models/order.model';
+import { PaymentModel } from '../models/payment.model';
 import { ReservationModel } from '../models/reservation.model';
 import { RestaurantModel } from '../models/restaurant.model';
 import { ReviewModel } from '../models/review.model';
@@ -47,11 +48,23 @@ export const AdminController = {
       throw new AppError(400, 'System administrators cannot deactivate their own account.');
     }
 
-    const updated = await UserModel.updateActiveStatus(
-      req.user!.userId,
-      targetUserId,
-      body.is_active
-    );
+    let updated;
+    try {
+      updated = await UserModel.updateActiveStatus(
+        req.user!.userId,
+        targetUserId,
+        body.is_active
+      );
+    } catch (err) {
+      if (err instanceof Error && err.message === 'LAST_ACTIVE_ADMIN') {
+        throw new AppError(
+          400,
+          'Cannot deactivate the last remaining active system administrator.',
+          'LAST_ACTIVE_ADMIN'
+        );
+      }
+      throw err;
+    }
     if (!updated) {
       throw new AppError(404, 'User not found.', 'NOT_FOUND');
     }
@@ -203,17 +216,28 @@ export const AdminController = {
       if (body.target === 'RESERVATION') {
         const reservation = await ReservationModel.findById(client, body.record_id);
 
+        const cascadedOrders = await OrderModel.adminCancelActiveDineInByReservation(
+          client,
+          body.record_id,
+          adminId,
+          `Cascaded from admin emergency reservation cancellation: ${body.reason}`
+        );
+        const cascadeNote =
+          cascadedOrders.length > 0
+            ? ` ${cascadedOrders.length} linked dine-in pre-order(s) were also cancelled (check payments if refund is required).`
+            : '';
+
         await createNotification(client, {
           userId: reservation.customer_id,
           title: 'Reservation Cancelled (Admin Intervention)',
-          message: `Your confirmed reservation was cancelled by system administration: ${body.reason}`,
+          message: `Your confirmed reservation was cancelled by system administration: ${body.reason}.${cascadeNote}`,
           notificationType: 'ADMIN_EMERGENCY_CANCEL',
           relatedEntityType: 'RESERVATION',
           relatedEntityId: body.record_id,
         });
         await notifyRestaurantMembers(client, reservation.restaurant_id, {
           title: 'Reservation Cancelled (Admin Intervention)',
-          message: `A confirmed reservation was cancelled by system administration: ${body.reason}`,
+          message: `A confirmed reservation was cancelled by system administration: ${body.reason}.${cascadeNote}`,
           notificationType: 'ADMIN_EMERGENCY_CANCEL',
           relatedEntityType: 'RESERVATION',
           relatedEntityId: body.record_id,
@@ -227,17 +251,24 @@ export const AdminController = {
         throw new AppError(404, 'Order not found.', 'NOT_FOUND');
       }
 
+      const latestPayment = await PaymentModel.findLatestActiveForOrder(client, body.record_id);
+      const refundNote =
+        latestPayment &&
+        (latestPayment.status === 'VERIFIED' || latestPayment.status === 'CASH_RECEIVED')
+          ? ' Payment was already settled — please process a refund promptly.'
+          : '';
+
       await createNotification(client, {
         userId: String(order.customer_id),
         title: `Order #${order.order_number} Cancelled (Admin Intervention)`,
-        message: `Your order #${order.order_number} was cancelled by system administration: ${body.reason}`,
+        message: `Your order #${order.order_number} was cancelled by system administration: ${body.reason}.${refundNote}`,
         notificationType: 'ADMIN_EMERGENCY_CANCEL',
         relatedEntityType: 'ORDER',
         relatedEntityId: body.record_id,
       });
       await notifyRestaurantMembers(client, String(order.restaurant_id), {
         title: `Order #${order.order_number} Cancelled (Admin Intervention)`,
-        message: `Order #${order.order_number} was cancelled by system administration: ${body.reason}`,
+        message: `Order #${order.order_number} was cancelled by system administration: ${body.reason}.${refundNote}`,
         notificationType: 'ADMIN_EMERGENCY_CANCEL',
         relatedEntityType: 'ORDER',
         relatedEntityId: body.record_id,
@@ -257,10 +288,25 @@ export const AdminController = {
       const rows = await ReservationModel.expirePending(client, adminId, expiryMinutes);
 
       for (const row of rows) {
+        await OrderModel.adminCancelActiveDineInByReservation(
+          client,
+          row.reservation_id,
+          adminId,
+          `Linked pending reservation expired after ${expiryMinutes} minutes`
+        );
+
         await createNotification(client, {
           userId: row.customer_id,
           title: 'Pending Reservation Expired',
           message: `Your pending reservation expired after ${expiryMinutes} minutes without confirmation.`,
+          notificationType: 'RESERVATION_EXPIRED',
+          relatedEntityType: 'RESERVATION',
+          relatedEntityId: row.reservation_id,
+        });
+
+        await notifyRestaurantMembers(client, row.restaurant_id, {
+          title: 'Pending Reservation Auto-Expired',
+          message: `An unconfirmed pending reservation expired and the table has been released.`,
           notificationType: 'RESERVATION_EXPIRED',
           relatedEntityType: 'RESERVATION',
           relatedEntityId: row.reservation_id,

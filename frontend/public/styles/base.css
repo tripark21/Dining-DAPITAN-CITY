@@ -118,6 +118,11 @@ code {
   text-decoration: none;
 }
 
+/* Ensure native [hidden] always overrides utility classes (.flex, .btn, .grid, etc.) */
+[hidden] {
+  display: none !important;
+}
+
 /* Visually hidden (accessible to screen readers) */
 .sr-only,
 .visually-hidden {

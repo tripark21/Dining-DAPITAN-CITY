@@ -144,7 +144,10 @@ const blobCache = new Map();
 
 export async function fetchAuthorizedBlob(pathOrUrl, { cache = true } = {}) {
   const url = resolveApiUrl(pathOrUrl);
-  const cacheKey = `${url}::${store.state.accessToken ? 'auth' : 'anon'}`;
+  const scopeId = store.state.accessToken
+    ? store.state.user?.user_id || 'auth'
+    : 'anon';
+  const cacheKey = `${url}::${scopeId}`;
 
   if (cache && blobCache.has(cacheKey)) {
     return blobCache.get(cacheKey);

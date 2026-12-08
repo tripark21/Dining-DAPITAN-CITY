@@ -65,6 +65,7 @@ export interface AuthenticatedUser {
   mobileNumber: string | null;
   firstName: string;
   lastName: string;
+  tokenVersion?: number;
 }
 
 declare global {
@@ -75,6 +76,7 @@ declare global {
         membershipId: string;
         restaurantId: string;
         memberRole: RestaurantMemberRole;
+        restaurantStatus?: RestaurantStatus;
       };
     }
   }

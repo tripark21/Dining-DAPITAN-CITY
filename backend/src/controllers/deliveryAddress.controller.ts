@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { validateDeliveryCoverage } from '../config/policies';
 import { withTransaction } from '../db/pool';
 import { DeliveryAddressModel } from '../models/deliveryAddress.model';
 import { AppError } from '../utils/errors';
@@ -17,6 +18,7 @@ export const DeliveryAddressController = {
 
   async create(req: Request, res: Response): Promise<void> {
     const body = parseBody(createAddressSchema, req.body);
+    validateDeliveryCoverage(body.city, body.province);
     const created = await DeliveryAddressModel.create(req.user!.userId, body);
     res.status(201).json(formatDeliveryAddress(created));
   },
@@ -24,11 +26,33 @@ export const DeliveryAddressController = {
   async update(req: Request, res: Response): Promise<void> {
     const addressId = parseUuidParam(req.params.addressId, 'addressId');
     const body = parseBody(updateAddressSchema, req.body);
+    const customerId = req.user!.userId;
 
-    const updated = await DeliveryAddressModel.update(req.user!.userId, addressId, body);
-    if (!updated) {
-      throw new AppError(404, 'Delivery address not found.', 'NOT_FOUND');
-    }
+    const updated = await withTransaction(customerId, async (client) => {
+      const existing = await DeliveryAddressModel.findByIdAndCustomerForUpdate(
+        client,
+        addressId,
+        customerId
+      );
+      if (!existing) {
+        throw new AppError(404, 'Delivery address not found.', 'NOT_FOUND');
+      }
+
+      const activeInUse = await DeliveryAddressModel.isReferencedByActiveOrders(client, addressId);
+      if (activeInUse) {
+        throw new AppError(
+          409,
+          'This delivery address is attached to an active in-progress order and cannot be modified until that order finishes.',
+          'ADDRESS_LOCKED_BY_ACTIVE_ORDER'
+        );
+      }
+
+      const nextCity = body.city ?? existing.city;
+      const nextProvince = body.province ?? existing.province;
+      validateDeliveryCoverage(nextCity, nextProvince);
+
+      return DeliveryAddressModel.updateInTransaction(client, customerId, addressId, body);
+    });
 
     res.json(formatDeliveryAddress(updated));
   },

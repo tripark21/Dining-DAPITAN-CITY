@@ -17,6 +17,7 @@ export interface ActiveRestaurantMembership {
   membershipId: string;
   restaurantId: string;
   memberRole: RestaurantMemberRole;
+  restaurantStatus?: RestaurantStatus;
 }
 
 export const RestaurantModel = {
@@ -29,15 +30,18 @@ export const RestaurantModel = {
       membership_id: string;
       restaurant_id: string;
       member_role: RestaurantMemberRole;
+      restaurant_status: RestaurantStatus;
     }>(
-      `SELECT rm.membership_id, rm.restaurant_id, rm.member_role
+      `SELECT rm.membership_id, rm.restaurant_id, rm.member_role, r.status AS restaurant_status
        FROM restaurant_memberships rm
        JOIN users u ON u.user_id = rm.user_id
+       JOIN restaurants r ON r.restaurant_id = rm.restaurant_id
        WHERE rm.restaurant_id = $1
          AND rm.user_id = $2
          AND rm.is_active = true
          AND u.is_active = true
          AND u.deleted_at IS NULL
+         AND r.deleted_at IS NULL
          AND u.role = rm.member_role`,
       [restaurantId, userId]
     );
@@ -50,6 +54,7 @@ export const RestaurantModel = {
       membershipId: row.membership_id,
       restaurantId: row.restaurant_id,
       memberRole: row.member_role,
+      restaurantStatus: row.restaurant_status,
     };
   },
 
@@ -126,6 +131,18 @@ export const RestaurantModel = {
         average_rating: string;
         review_count: string;
         cover_image_id: string | null;
+        operating_hours: Array<{
+          day_of_week: number;
+          opens_at: string;
+          closes_at: string;
+          is_closed: boolean;
+        }>;
+        upcoming_closures: Array<{
+          closure_id: string;
+          starts_at: string;
+          ends_at: string;
+          reason: string | null;
+        }>;
       } & Record<string, unknown>
     >(
       `SELECT v.*,
@@ -133,7 +150,36 @@ export const RestaurantModel = {
                FROM restaurant_images ri
                WHERE ri.restaurant_id = v.restaurant_id AND ri.is_active = true AND ri.image_type = 'COVER'
                ORDER BY ri.display_order ASC, ri.created_at DESC
-               LIMIT 1) AS cover_image_id
+               LIMIT 1) AS cover_image_id,
+              COALESCE(
+                (SELECT json_agg(
+                          json_build_object(
+                            'day_of_week', oh.day_of_week,
+                            'opens_at', oh.opens_at::text,
+                            'closes_at', oh.closes_at::text,
+                            'is_closed', oh.is_closed
+                          )
+                          ORDER BY oh.day_of_week ASC, oh.opens_at ASC
+                        )
+                 FROM restaurant_operating_hours oh
+                 WHERE oh.restaurant_id = v.restaurant_id),
+                '[]'::json
+              ) AS operating_hours,
+              COALESCE(
+                (SELECT json_agg(
+                          json_build_object(
+                            'closure_id', rc.closure_id,
+                            'starts_at', rc.starts_at,
+                            'ends_at', rc.ends_at,
+                            'reason', rc.reason
+                          )
+                          ORDER BY rc.starts_at ASC
+                        )
+                 FROM restaurant_closures rc
+                 WHERE rc.restaurant_id = v.restaurant_id
+                   AND rc.ends_at >= now()),
+                '[]'::json
+              ) AS upcoming_closures
        FROM vw_public_restaurants v
        ${whereClause}
        ORDER BY v.average_rating DESC, v.restaurant_name ASC
@@ -328,14 +374,47 @@ export const RestaurantModel = {
     });
   },
 
-  async deactivateImage(actorId: string, restaurantId: string, imageId: string): Promise<boolean> {
+  async deactivateImage(
+    actorId: string,
+    restaurantId: string,
+    imageId: string
+  ): Promise<string | null> {
     return withTransaction(actorId, async (client) => {
-      const result = await client.query(
+      const result = await client.query<{ storage_key: string }>(
         `UPDATE restaurant_images SET is_active = false
-         WHERE restaurant_image_id = $1 AND restaurant_id = $2`,
+         WHERE restaurant_image_id = $1 AND restaurant_id = $2 AND is_active = true
+         RETURNING storage_key`,
         [imageId, restaurantId]
       );
-      return (result.rowCount ?? 0) > 0;
+      return result.rows[0]?.storage_key ?? null;
+    });
+  },
+
+  async resubmitRejected(actorId: string, restaurantId: string) {
+    return withTransaction(actorId, async (client) => {
+      const res = await client.query(
+        `UPDATE restaurants
+         SET status = 'PENDING',
+             rejection_reason = NULL,
+             updated_at = now()
+         WHERE restaurant_id = $1
+           AND status = 'REJECTED'
+           AND deleted_at IS NULL
+         RETURNING *`,
+        [restaurantId]
+      );
+      const updated = res.rows[0];
+      if (!updated) return null;
+
+      await NotificationModel.notifySystemAdmins(client, {
+        title: `Restaurant Re-Submitted: ${updated.restaurant_name}`,
+        message: `"${updated.restaurant_name}" updated their application and resubmitted for administrator review.`,
+        notificationType: 'RESTAURANT_SUBMITTED',
+        relatedEntityType: 'restaurants',
+        relatedEntityId: restaurantId,
+      });
+
+      return updated;
     });
   },
 
@@ -420,8 +499,8 @@ export const RestaurantModel = {
   },
 
   async listOperatingHours(restaurantId: string) {
-    const result = await query(
-      `SELECT operating_hour_id, day_of_week, opens_at, closes_at, is_closed
+    const result = await query<OperatingHourRow & { operating_hour_id: string }>(
+      `SELECT operating_hour_id, day_of_week, opens_at::text, closes_at::text, is_closed
        FROM restaurant_operating_hours
        WHERE restaurant_id = $1
        ORDER BY day_of_week ASC, opens_at ASC`,

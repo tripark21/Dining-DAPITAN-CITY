@@ -171,6 +171,7 @@ export const OrderModel = {
         customer_id: string;
         restaurant_id: string;
         delivery_address_id: string | null;
+        delivery_address_snapshot?: Record<string, unknown> | null;
       }
     >(
       `SELECT o.*, v.restaurant_name, v.customer_name
@@ -262,11 +263,173 @@ export const OrderModel = {
       restaurant_id: string;
       customer_id: string;
       fulfillment: FulfillmentType;
+      status: OrderStatus;
     }>(
-      `SELECT order_id, order_number, restaurant_id, customer_id, fulfillment FROM orders WHERE order_id = $1`,
+      `SELECT order_id, order_number, restaurant_id, customer_id, fulfillment, status
+       FROM orders WHERE order_id = $1 FOR UPDATE`,
       [orderId]
     );
     return ordRes.rows[0] ?? null;
+  },
+
+  async findDeliveryRecordForUpdate(client: PoolClient, orderId: string) {
+    const res = await client.query<{
+      delivery_record_id: string;
+      order_id: string;
+      delivery_person_name: string | null;
+      delivery_person_mobile: string | null;
+      status: string;
+    }>(
+      `SELECT delivery_record_id, order_id, delivery_person_name, delivery_person_mobile, status
+       FROM delivery_records WHERE order_id = $1 FOR UPDATE`,
+      [orderId]
+    );
+    return res.rows[0] ?? null;
+  },
+
+  async cancelPendingDineInByReservationAsCustomer(
+    client: PoolClient,
+    reservationId: string,
+    customerId: string,
+    reason: string
+  ) {
+    const res = await client.query<{
+      order_id: string;
+      order_number: string;
+      restaurant_id: string;
+      customer_id: string;
+    }>(
+      `UPDATE orders
+       SET status = 'CANCELLED',
+           cancelled_by = $2,
+           cancelled_at = now(),
+           cancellation_reason = $3,
+           updated_at = now()
+       WHERE reservation_id = $1
+         AND customer_id = $2
+         AND order_type = 'DINE_IN'
+         AND status = 'PENDING'
+       RETURNING order_id, order_number, restaurant_id, customer_id`,
+      [reservationId, customerId, reason]
+    );
+    return res.rows;
+  },
+
+  async rejectPendingDineInByReservation(
+    client: PoolClient,
+    reservationId: string,
+    reason: string
+  ) {
+    const res = await client.query<{
+      order_id: string;
+      order_number: string;
+      restaurant_id: string;
+      customer_id: string;
+    }>(
+      `UPDATE orders
+       SET status = 'REJECTED',
+           cancellation_reason = $2,
+           updated_at = now()
+       WHERE reservation_id = $1
+         AND order_type = 'DINE_IN'
+         AND status = 'PENDING'
+       RETURNING order_id, order_number, restaurant_id, customer_id`,
+      [reservationId, reason]
+    );
+    return res.rows;
+  },
+
+  async adminCancelActiveDineInByReservation(
+    client: PoolClient,
+    reservationId: string,
+    adminId: string,
+    reason: string
+  ) {
+    const res = await client.query<{
+      order_id: string;
+      order_number: string;
+      restaurant_id: string;
+      customer_id: string;
+    }>(
+      `UPDATE orders
+       SET status = 'CANCELLED',
+           cancelled_by = $2,
+           cancelled_at = now(),
+           cancellation_reason = 'Linked reservation cancelled',
+           admin_intervened_by = $2,
+           admin_intervened_at = now(),
+           admin_intervention_reason = $3,
+           updated_at = now()
+       WHERE reservation_id = $1
+         AND order_type = 'DINE_IN'
+         AND status IN ('PENDING', 'CONFIRMED', 'PREPARING', 'READY')
+       RETURNING order_id, order_number, restaurant_id, customer_id`,
+      [reservationId, adminId, reason]
+    );
+    return res.rows;
+  },
+
+  async findActiveNonPendingDineInByReservation(client: PoolClient, reservationId: string) {
+    const res = await client.query<{
+      order_id: string;
+      order_number: string;
+      status: OrderStatus;
+      customer_id: string;
+      restaurant_id: string;
+    }>(
+      `SELECT order_id, order_number, status, customer_id, restaurant_id
+       FROM orders
+       WHERE reservation_id = $1
+         AND order_type = 'DINE_IN'
+         AND status IN ('CONFIRMED', 'PREPARING', 'READY')`,
+      [reservationId]
+    );
+    return res.rows;
+  },
+
+  async expireUnpaidOnlineOrders(
+    client: PoolClient,
+    adminId: string,
+    expiryMinutes: number
+  ) {
+    const res = await client.query<{
+      order_id: string;
+      order_number: string;
+      customer_id: string;
+      restaurant_id: string;
+    }>(
+      `UPDATE orders o
+       SET status = 'CANCELLED',
+           cancelled_by = $1,
+           cancelled_at = now(),
+           cancellation_reason = 'Unpaid online order expired past payment proof upload window',
+           admin_intervened_by = $1,
+           admin_intervened_at = now(),
+           admin_intervention_reason = $2,
+           updated_at = now()
+       WHERE o.status = 'PENDING'
+         AND o.created_at < now() - ($3::int * interval '1 minute')
+         AND EXISTS (
+           SELECT 1
+           FROM payments p
+           WHERE p.order_id = o.order_id
+             AND p.method_type = 'ONLINE'
+             AND p.status = 'UNPAID'
+         )
+         AND NOT EXISTS (
+           SELECT 1
+           FROM payments p2
+           WHERE p2.order_id = o.order_id
+             AND p2.status IN ('AWAITING_VERIFICATION', 'VERIFIED', 'CASH_RECEIVED')
+         )
+       RETURNING o.order_id, o.order_number, o.customer_id, o.restaurant_id`,
+      [
+        adminId,
+        `Automated expiry of unpaid online order with no payment proof after ${expiryMinutes} minutes`,
+        expiryMinutes,
+      ]
+    );
+    return res.rows;
   },
 
   async updateDeliveryRecord(

@@ -21,6 +21,10 @@ export const restaurantService = {
     return apiRequest(`/restaurants/${restaurantId}`, { method: 'PATCH', body: payload });
   },
 
+  resubmit(restaurantId) {
+    return apiRequest(`/restaurants/${restaurantId}/resubmit`, { method: 'POST' });
+  },
+
   uploadImage(restaurantId, { file, image_type = 'GALLERY', caption = '', display_order = 0 }) {
     const fd = new FormData();
     fd.append('image', file);

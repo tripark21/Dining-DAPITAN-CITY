@@ -1,6 +1,8 @@
 import { Request, Response } from 'express';
+import { env } from '../config/env';
 import { validateOperatingHours, validateReservationWindow } from '../config/policies';
 import { withTransaction } from '../db/pool';
+import { OrderModel } from '../models/order.model';
 import { ReservationModel } from '../models/reservation.model';
 import { RestaurantModel } from '../models/restaurant.model';
 import { createNotification, notifyRestaurantMembers } from '../services/notification.service';
@@ -140,9 +142,19 @@ export const ReservationController = {
       await ReservationModel.callCustomerCancel(client, reservationId, customerId, body.reason);
       const reservation = await ReservationModel.findById(client, reservationId);
 
+      const cancelledOrders = await OrderModel.cancelPendingDineInByReservationAsCustomer(
+        client,
+        reservationId,
+        customerId,
+        `Linked reservation cancelled by customer: ${body.reason}`
+      );
+
       await notifyRestaurantMembers(client, reservation.restaurant_id, {
         title: 'Reservation Cancelled by Customer',
-        message: `Customer cancelled pending reservation (${body.reason}).`,
+        message:
+          cancelledOrders.length > 0
+            ? `Customer cancelled pending reservation (${body.reason}). ${cancelledOrders.length} linked pending dine-in pre-order(s) were automatically cancelled.`
+            : `Customer cancelled pending reservation (${body.reason}).`,
         notificationType: 'RESERVATION_CANCELLED',
         relatedEntityType: 'RESERVATION',
         relatedEntityId: reservationId,
@@ -179,6 +191,13 @@ export const ReservationController = {
       if (!member) {
         throw new AppError(403, 'Active membership for this restaurant is required.', 'FORBIDDEN');
       }
+      if (member.restaurantStatus === 'SUSPENDED' || member.restaurantStatus === 'INACTIVE') {
+        throw new AppError(
+          403,
+          `This restaurant is currently ${member.restaurantStatus}. Reservation updates are disabled.`,
+          'RESTAURANT_SUSPENDED'
+        );
+      }
 
       const allowedNext = ALLOWED_STAFF_TRANSITIONS[current.status];
       if (!allowedNext.includes(body.status)) {
@@ -189,6 +208,28 @@ export const ReservationController = {
         );
       }
 
+      const startsAtMs = new Date(current.starts_at).getTime();
+      if (Number.isFinite(startsAtMs)) {
+        const nowMs = Date.now();
+        if (body.status === 'COMPLETED' && nowMs < startsAtMs) {
+          throw new AppError(
+            400,
+            'A reservation cannot be marked COMPLETED before its scheduled start time.',
+            'TOO_EARLY_TO_COMPLETE'
+          );
+        }
+        if (body.status === 'NO_SHOW') {
+          const graceMs = env.policies.noShowGraceMinutes * 60 * 1000;
+          if (nowMs < startsAtMs + graceMs) {
+            throw new AppError(
+              400,
+              `Guests have a ${env.policies.noShowGraceMinutes}-minute grace period after start time before a reservation can be marked NO_SHOW.`,
+              'GRACE_PERIOD_ACTIVE'
+            );
+          }
+        }
+      }
+
       const nextRow = await ReservationModel.updateStatus(client, {
         reservationId,
         status: body.status,
@@ -196,13 +237,40 @@ export const ReservationController = {
         reason: body.reason ?? null,
       });
 
+      let linkedNote = '';
+      if (body.status === 'REJECTED' || body.status === 'NO_SHOW') {
+        const rejectedOrders = await OrderModel.rejectPendingDineInByReservation(
+          client,
+          reservationId,
+          `Linked reservation was marked ${body.status}.`
+        );
+        if (rejectedOrders.length > 0) {
+          linkedNote = ` ${rejectedOrders.length} linked pending dine-in pre-order(s) were also closed.`;
+        }
+
+        const activePaidOrAccepted = await OrderModel.findActiveNonPendingDineInByReservation(
+          client,
+          reservationId
+        );
+        if (activePaidOrAccepted.length > 0) {
+          const nums = activePaidOrAccepted.map((o) => `#${o.order_number}`).join(', ');
+          await notifyRestaurantMembers(client, current.restaurant_id, {
+            title: `Action Needed: Linked Dine-In Order(s) ${nums}`,
+            message: `Reservation was marked ${body.status}, but linked dine-in order(s) ${nums} remain active. Please coordinate resolution or refund if paid.`,
+            notificationType: 'REFUND_ATTENTION_REQUIRED',
+            relatedEntityType: 'RESERVATION',
+            relatedEntityId: reservationId,
+          });
+        }
+      }
+
       await createNotification(client, {
         userId: current.customer_id,
         title: `Reservation ${body.status}`,
         message:
           body.status === 'REJECTED' && body.reason
-            ? `Your reservation was rejected: ${body.reason}`
-            : `Your reservation status is now ${body.status}.`,
+            ? `Your reservation was rejected: ${body.reason}${linkedNote}`
+            : `Your reservation status is now ${body.status}.${linkedNote}`,
         notificationType: `RESERVATION_${body.status}`,
         relatedEntityType: 'RESERVATION',
         relatedEntityId: reservationId,

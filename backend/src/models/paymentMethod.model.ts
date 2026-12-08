@@ -65,8 +65,17 @@ export const PaymentMethodModel = {
     methodId: string,
     input: UpdatePaymentMethodInput,
     qrStorageKey: string | null
-  ) {
+  ): Promise<{ method: PaymentMethodRow; previousQrStorageKey: string | null } | null> {
     return withTransaction(actorId, async (client) => {
+      const existing = await client.query<{ qr_storage_key: string | null }>(
+        `SELECT qr_storage_key FROM restaurant_payment_methods
+         WHERE restaurant_payment_method_id = $1 AND restaurant_id = $2
+         FOR UPDATE`,
+        [methodId, restaurantId]
+      );
+      if (!existing.rows[0]) return null;
+      const previousQrStorageKey = existing.rows[0].qr_storage_key;
+
       const result = await client.query<PaymentMethodRow>(
         `UPDATE restaurant_payment_methods
          SET provider_name = COALESCE($1, provider_name),
@@ -91,7 +100,8 @@ export const PaymentMethodModel = {
           restaurantId,
         ]
       );
-      return result.rows[0] ?? null;
+      if (!result.rows[0]) return null;
+      return { method: result.rows[0], previousQrStorageKey };
     });
   },
 

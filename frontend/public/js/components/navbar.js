@@ -33,8 +33,9 @@ export function renderPublicShell(container, activeHash, contentHtml, onMountCon
     ? [
         { href: '#/', label: 'Home' },
         { href: '#/restaurants', label: 'Restaurants' },
-        { href: '#/customer/reservations', label: 'My Reservations' },
-        { href: '#/customer/orders', label: 'My Orders' },
+        { href: '#/customer/reservations', label: 'Reservations' },
+        { href: '#/customer/orders', label: 'Orders' },
+        { href: '#/customer/verification', label: 'Verification' },
         { href: '#/customer/dashboard', label: 'Dashboard' },
       ]
     : user
@@ -126,7 +127,10 @@ export function renderPublicShell(container, activeHash, contentHtml, onMountCon
                       ${
                         isCustomer
                           ? `<a href="#/customer/dashboard" class="account-dropdown-item">${icons.home}<span>Customer Dashboard</span></a>
-                             <a href="#/customer/transactions" class="account-dropdown-item">${icons.receipt}<span>Reservations &amp; Orders</span></a>
+                             <a href="#/customer/reservations" class="account-dropdown-item">${icons.calendar}<span>My Reservations</span></a>
+                             <a href="#/customer/orders" class="account-dropdown-item">${icons.bag}<span>My Orders</span></a>
+                             <a href="#/customer/payments" class="account-dropdown-item">${icons.creditCard}<span>Payments &amp; Proofs</span></a>
+                             <a href="#/customer/addresses" class="account-dropdown-item">${icons.pin}<span>Delivery Addresses</span></a>
                              <a href="#/customer/verification" class="account-dropdown-item">${icons.shield}<span>Identity Verification</span></a>`
                           : `<a href="${getDefaultHomeForRole(user.role)}" class="account-dropdown-item">${icons.home}<span>Open ${escapeHtml(ROLE_LABELS[user.role])} Portal</span></a>`
                       }
@@ -156,7 +160,8 @@ export function renderPublicShell(container, activeHash, contentHtml, onMountCon
               .join('')}
             ${
               isCustomer
-                ? `<li><a href="#/customer/verification" class="${activeHash === '#/customer/verification' ? 'active' : ''}">Identity Verification</a></li>`
+                ? `<li><a href="#/customer/payments" class="${activeHash === '#/customer/payments' ? 'active' : ''}">Payments &amp; Proofs</a></li>
+                   <li><a href="#/customer/addresses" class="${activeHash === '#/customer/addresses' ? 'active' : ''}">Delivery Addresses</a></li>`
                 : ''
             }
             ${

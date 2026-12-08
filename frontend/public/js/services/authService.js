@@ -63,14 +63,23 @@ export const authService = {
     return data;
   },
 
-  changePassword(current_password, new_password) {
-    return apiRequest('/auth/change-password', {
+  async changePassword(current_password, new_password) {
+    const data = await apiRequest('/auth/change-password', {
       method: 'POST',
       body: { current_password, new_password },
     });
+    if (data?.access_token) {
+      store.setTokens(data.access_token, data.refresh_token || store.state.refreshToken);
+    }
+    return data;
   },
 
   logout() {
+    if (store.state.accessToken) {
+      apiRequest('/auth/logout', { method: 'POST' }).catch(() => {
+        // Best-effort server-side session revocation
+      });
+    }
     store.clearSession();
     clearMediaCache();
   },

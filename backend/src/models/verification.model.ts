@@ -16,6 +16,18 @@ export interface IdentityDocumentRecord {
 }
 
 export const VerificationModel = {
+  async findLatestStatus(customerId: string): Promise<VerificationStatus | null> {
+    const res = await query<{ status: VerificationStatus }>(
+      `SELECT status
+       FROM verification_records
+       WHERE customer_id = $1
+       ORDER BY created_at DESC, verification_record_id DESC
+       LIMIT 1`,
+      [customerId]
+    );
+    return res.rows[0]?.status ?? null;
+  },
+
   async createDocumentAndPendingRecord(
     customerId: string,
     input: {

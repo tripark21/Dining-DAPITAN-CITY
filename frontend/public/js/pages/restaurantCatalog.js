@@ -14,16 +14,20 @@ import { getRolePrefix, mountRestaurantWorkspace } from './restaurantDashboard.j
 
 // 1. Restaurant Profile, Images & Business Permits (Owner & Manager)
 export function renderRestaurantProfilePage(root) {
-  const prefix = getRolePrefix(store.state.user?.role);
+  const role = store.state.user?.role;
+  const isOwner = role === 'RESTAURANT_OWNER';
+  const prefix = getRolePrefix(role);
   mountRestaurantWorkspace(root, {
-    sectionTitle: 'Profile, Images & Permits',
+    sectionTitle: isOwner ? 'Profile, Images & Permits' : 'Profile & Photos',
     activeRoute: `#/${prefix}/profile`,
     async renderBody(stage, restaurant) {
       async function load() {
         try {
           const [detail, docsData] = await Promise.all([
             restaurantService.getDetail(restaurant.restaurant_id),
-            restaurantService.listBusinessDocuments(restaurant.restaurant_id),
+            isOwner
+              ? restaurantService.listBusinessDocuments(restaurant.restaurant_id)
+              : Promise.resolve({ business_documents: [] }),
           ]);
           const r = detail.restaurant;
           const images = detail.images || [];
@@ -142,12 +146,15 @@ export function renderRestaurantProfilePage(root) {
                 <section class="card">
                   <div class="card-header">
                     <div>
-                      <h2 class="card-title">Private Business Permits (${docs.length})</h2>
-                      <p class="card-subtitle">Reviewed confidentially by System Administrators.</p>
+                      <h2 class="card-title">Private Business Permits${isOwner ? ` (${docs.length})` : ''}</h2>
+                      <p class="card-subtitle">Restricted to the Restaurant Owner and System Administrators.</p>
                     </div>
                   </div>
                   <div class="card-body">
-                    <form id="rest-doc-form" class="flex-col gap-3 mb-5">
+                    ${
+                      !isOwner
+                        ? `<div class="alert alert-info text-sm"><span class="alert-icon">${icons.shield}</span><div>Business permits and legal registration files are confidential and can only be viewed or uploaded by the <strong>Restaurant Owner</strong>.</div></div>`
+                        : `<form id="rest-doc-form" class="flex-col gap-3 mb-5">
                       <div class="form-grid">
                         <div class="form-group">
                           <label class="form-label" for="rd-type">Document Type</label>
@@ -189,6 +196,7 @@ export function renderRestaurantProfilePage(root) {
                               )
                               .join('')}
                           </div>`
+                    }`
                     }
                   </div>
                 </section>
@@ -257,7 +265,7 @@ export function renderRestaurantProfilePage(root) {
             })
           );
 
-          stage.querySelector('#rest-doc-form').addEventListener('submit', async (e) => {
+          stage.querySelector('#rest-doc-form')?.addEventListener('submit', async (e) => {
             e.preventDefault();
             const fd = new FormData(e.target);
             const file = stage.querySelector('#rest-doc-file').files?.[0];
@@ -745,7 +753,7 @@ export function renderRestaurantMenuPage(root) {
             <section class="card">
               <div class="card-header">
                 <div class="flex items-center gap-3 flex-wrap">
-                  <h2 class="card-title">Food &amp; Drink Items (${items.length})</h2>
+                  <h2 class="card-title">Food &amp; Drink Items (<span id="mgr-menu-count">${items.length}</span>)</h2>
                   <div class="input-group has-prefix" style="width:230px;">
                     <span class="input-prefix-icon">${icons.search}</span>
                     <label for="mgr-menu-q" class="sr-only">Filter menu items</label>
@@ -754,90 +762,236 @@ export function renderRestaurantMenuPage(root) {
                 </div>
                 ${!isStaff ? `<button type="button" class="btn btn-primary btn-sm" id="btn-add-item">${icons.plus}<span>Add Menu Item</span></button>` : ''}
               </div>
-              <div class="table-wrap" tabindex="0" role="region" aria-label="Menu items">
-                ${
-                  items.length === 0
-                    ? emptyState('No menu items found', 'Add food items or clear your filter to manage your catalog.', '', icons.utensils)
-                    : `<table class="data-table responsive-stack">
-                        <thead>
-                          <tr>
-                            <th scope="col">Dish</th>
-                            <th scope="col">Category</th>
-                            <th scope="col">Price</th>
-                            <th scope="col">Availability</th>
-                            <th scope="col">Actions</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          ${items
-                            .map(
-                              (item) => `
-                            <tr>
-                              <td data-label="Dish">
-                                <div class="flex items-center gap-3">
-                                  <div style="width:52px;height:52px;border-radius:8px;overflow:hidden;background:var(--color-bg-subtle);flex-shrink:0;display:flex;align-items:center;justify-content:center;color:var(--color-sage);">
-                                    ${item.images?.[0]?.url ? secureImageTag(item.images[0].url, item.item_name) : icons.utensils}
-                                  </div>
-                                  <div>
-                                    <div class="font-semibold text-sm">${escapeHtml(item.item_name)}</div>
-                                    <div class="text-xs text-muted">${escapeHtml((item.description || '').slice(0, 72))}</div>
-                                  </div>
-                                </div>
-                              </td>
-                              <td data-label="Category" class="text-sm">${escapeHtml(catMap.get(item.category_id) || 'Uncategorized')}</td>
-                              <td data-label="Price" class="font-bold text-primary tabular-nums">${formatCurrency(item.price)}</td>
-                              <td data-label="Availability">${statusBadge(item.is_available ? 'AVAILABLE' : 'UNAVAILABLE')}</td>
-                              <td data-label="Actions">
-                                <div class="flex gap-2 flex-wrap">
-                                  <button type="button" class="btn ${item.is_available ? 'btn-secondary' : 'btn-primary'} btn-sm" data-toggle-avail="${escapeHtml(item.menu_item_id)}" data-next="${!item.is_available}">
-                                    ${item.is_available ? 'Mark Sold Out' : 'Mark Available'}
-                                  </button>
-                                  ${
-                                    !isStaff
-                                      ? `<button type="button" class="btn btn-secondary btn-sm" data-edit-item="${escapeHtml(item.menu_item_id)}">Edit</button>
-                                         <button type="button" class="btn btn-secondary btn-sm" data-img-item="${escapeHtml(item.menu_item_id)}" data-name="${escapeHtml(item.item_name)}">Photo</button>
-                                         <button type="button" class="btn btn-danger-outline btn-sm" data-del-item="${escapeHtml(item.menu_item_id)}">Delete</button>`
-                                      : ''
-                                  }
-                                </div>
-                              </td>
-                            </tr>
-                          `
-                            )
-                            .join('')}
-                        </tbody>
-                      </table>`
-                }
-              </div>
+              <div class="table-wrap" id="mgr-menu-table-wrap" tabindex="0" role="region" aria-label="Menu items"></div>
             </section>
           `;
 
-          hydrateSecureImages(stage);
+          const tableWrap = stage.querySelector('#mgr-menu-table-wrap');
+          const countBadge = stage.querySelector('#mgr-menu-count');
+
+          function openItemModal(existing = null) {
+            const activeCats = categories.filter((c) => c.is_active);
+            openModal({
+              title: existing ? `Edit ${existing.item_name}` : 'Add Menu Item',
+              bodyHtml: `
+                <form id="item-form" class="flex-col gap-3">
+                  <div class="form-grid">
+                    <div class="form-group">
+                      <label class="form-label" for="mi-name">Item Name <span class="req">*</span></label>
+                      <input id="mi-name" name="item_name" class="input" required value="${escapeHtml(existing?.item_name || '')}" />
+                    </div>
+                    <div class="form-group">
+                      <label class="form-label" for="mi-price">Price (PHP) <span class="req">*</span></label>
+                      <input id="mi-price" name="price" type="number" step="0.01" min="0" class="input tabular-nums" required value="${existing?.price ?? ''}" />
+                    </div>
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" for="mi-cat">Category</label>
+                    <select id="mi-cat" name="category_id" class="select">
+                      <option value="">— Uncategorized —</option>
+                      ${activeCats
+                        .map(
+                          (c) =>
+                            `<option value="${escapeHtml(c.category_id)}" ${existing?.category_id === c.category_id ? 'selected' : ''}>${escapeHtml(c.category_name)}</option>`
+                        )
+                        .join('')}
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" for="mi-desc">Description</label>
+                    <textarea id="mi-desc" name="description" class="textarea">${escapeHtml(existing?.description || '')}</textarea>
+                  </div>
+                  <div id="im-err" aria-live="assertive"></div>
+                  <div class="flex justify-end gap-2">
+                    <button type="button" class="btn btn-secondary" data-modal-close>Cancel</button>
+                    <button type="submit" class="btn btn-primary">${existing ? 'Save Changes' : 'Create Item'}</button>
+                  </div>
+                </form>
+              `,
+              onMount(el) {
+                el.querySelectorAll('[data-modal-close]').forEach((x) => x.addEventListener('click', closeModal));
+                el.querySelector('#item-form').addEventListener('submit', async (e) => {
+                  e.preventDefault();
+                  const fd = new FormData(e.target);
+                  const payload = {
+                    item_name: fd.get('item_name').trim(),
+                    price: Math.round(Number(fd.get('price')) * 100) / 100,
+                    category_id: fd.get('category_id') || null,
+                    description: fd.get('description').trim() || null,
+                  };
+                  try {
+                    if (existing) {
+                      await menuService.updateItem(restaurant.restaurant_id, existing.menu_item_id, payload);
+                      showToast('Menu item updated.', 'success');
+                    } else {
+                      await menuService.createItem(restaurant.restaurant_id, payload);
+                      showToast('Menu item created.', 'success');
+                    }
+                    closeModal();
+                    load();
+                  } catch (err) {
+                    el.querySelector('#im-err').innerHTML = errorState(err.message);
+                  }
+                });
+              },
+            });
+          }
+
+          function renderItemsTable() {
+            const visibleItems = searchFilter
+              ? allItems.filter(
+                  (i) =>
+                    i.item_name.toLowerCase().includes(searchFilter.toLowerCase()) ||
+                    (catMap.get(i.category_id) || '').toLowerCase().includes(searchFilter.toLowerCase())
+                )
+              : allItems;
+
+            if (countBadge) countBadge.textContent = String(visibleItems.length);
+
+            tableWrap.innerHTML =
+              visibleItems.length === 0
+                ? emptyState('No menu items found', 'Add food items or clear your filter to manage your catalog.', '', icons.utensils)
+                : `<table class="data-table responsive-stack">
+                    <thead>
+                      <tr>
+                        <th scope="col">Dish</th>
+                        <th scope="col">Category</th>
+                        <th scope="col">Price</th>
+                        <th scope="col">Availability</th>
+                        <th scope="col">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${visibleItems
+                        .map(
+                          (item) => `
+                        <tr>
+                          <td data-label="Dish">
+                            <div class="flex items-center gap-3">
+                              <div style="width:52px;height:52px;border-radius:8px;overflow:hidden;background:var(--color-bg-subtle);flex-shrink:0;display:flex;align-items:center;justify-content:center;color:var(--color-sage);">
+                                ${item.images?.[0]?.url ? secureImageTag(item.images[0].url, item.item_name) : icons.utensils}
+                              </div>
+                              <div>
+                                <div class="font-semibold text-sm">${escapeHtml(item.item_name)}</div>
+                                <div class="text-xs text-muted">${escapeHtml((item.description || '').slice(0, 72))}</div>
+                              </div>
+                            </div>
+                          </td>
+                          <td data-label="Category" class="text-sm">${escapeHtml(catMap.get(item.category_id) || 'Uncategorized')}</td>
+                          <td data-label="Price" class="font-bold text-primary tabular-nums">${formatCurrency(item.price)}</td>
+                          <td data-label="Availability">${statusBadge(item.is_available ? 'AVAILABLE' : 'UNAVAILABLE')}</td>
+                          <td data-label="Actions">
+                            <div class="flex gap-2 flex-wrap">
+                              <button type="button" class="btn ${item.is_available ? 'btn-secondary' : 'btn-primary'} btn-sm" data-toggle-avail="${escapeHtml(item.menu_item_id)}" data-next="${!item.is_available}">
+                                ${item.is_available ? 'Mark Sold Out' : 'Mark Available'}
+                              </button>
+                              ${
+                                !isStaff
+                                  ? `<button type="button" class="btn btn-secondary btn-sm" data-edit-item="${escapeHtml(item.menu_item_id)}">Edit</button>
+                                     <button type="button" class="btn btn-secondary btn-sm" data-img-item="${escapeHtml(item.menu_item_id)}" data-name="${escapeHtml(item.item_name)}">Photo</button>
+                                     <button type="button" class="btn btn-danger-outline btn-sm" data-del-item="${escapeHtml(item.menu_item_id)}">Delete</button>`
+                                  : ''
+                              }
+                            </div>
+                          </td>
+                        </tr>
+                      `
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>`;
+
+            hydrateSecureImages(tableWrap);
+
+            tableWrap.querySelectorAll('[data-toggle-avail]').forEach((b) =>
+              b.addEventListener('click', async () => {
+                b.disabled = true;
+                try {
+                  await menuService.updateItem(restaurant.restaurant_id, b.dataset.toggleAvail, {
+                    is_available: b.dataset.next === 'true',
+                  });
+                  showToast('Dish availability updated.', 'success');
+                  load();
+                } catch (err) {
+                  showToast(err.message, 'danger');
+                  b.disabled = false;
+                }
+              })
+            );
+
+            if (!isStaff) {
+              tableWrap.querySelectorAll('[data-edit-item]').forEach((b) =>
+                b.addEventListener('click', () => {
+                  const it = allItems.find((i) => i.menu_item_id === b.dataset.editItem);
+                  if (it) openItemModal(it);
+                })
+              );
+              tableWrap.querySelectorAll('[data-del-item]').forEach((b) =>
+                b.addEventListener('click', async () => {
+                  const ok = await confirmDialog({
+                    title: 'Delete Menu Item',
+                    message: 'Soft-delete this menu item? Historical customer order snapshots remain preserved.',
+                    confirmLabel: 'Delete Item',
+                    danger: true,
+                  });
+                  if (!ok) return;
+                  try {
+                    await menuService.deleteItem(restaurant.restaurant_id, b.dataset.delItem);
+                    showToast('Menu item deleted.', 'info');
+                    load();
+                  } catch (err) {
+                    showToast(err.message, 'danger');
+                  }
+                })
+              );
+              tableWrap.querySelectorAll('[data-img-item]').forEach((b) =>
+                b.addEventListener('click', () => {
+                  openModal({
+                    title: `Upload Dish Photo — ${b.dataset.name}`,
+                    size: 'sm',
+                    bodyHtml: `
+                      <form id="mimg-form" class="flex-col gap-3">
+                        <div class="upload-box">
+                          <label class="form-label" for="mimg-file">Dish Photo (PNG, JPG, WEBP) <span class="req">*</span></label>
+                          <input id="mimg-file" type="file" accept="image/png,image/jpeg,image/webp" required />
+                          <div id="mimg-preview" class="flex-col gap-2"></div>
+                        </div>
+                        <div class="flex justify-end gap-2">
+                          <button type="button" class="btn btn-secondary" data-modal-close>Cancel</button>
+                          <button type="submit" class="btn btn-primary">Upload Photo</button>
+                        </div>
+                      </form>
+                    `,
+                    onMount(el) {
+                      const fi = el.querySelector('#mimg-file');
+                      bindFilePreview(fi, el.querySelector('#mimg-preview'));
+                      el.querySelectorAll('[data-modal-close]').forEach((x) => x.addEventListener('click', closeModal));
+                      el.querySelector('#mimg-form').addEventListener('submit', async (e) => {
+                        e.preventDefault();
+                        const file = fi.files?.[0];
+                        if (!file) return;
+                        try {
+                          await menuService.uploadItemImage(restaurant.restaurant_id, b.dataset.imgItem, { file });
+                          showToast('Dish photo uploaded!', 'success');
+                          closeModal();
+                          load();
+                        } catch (err) {
+                          showToast(err.message, 'danger');
+                        }
+                      });
+                    },
+                  });
+                })
+              );
+            }
+          }
+
+          renderItemsTable();
 
           stage.querySelector('#mgr-menu-q')?.addEventListener('input', (e) => {
             searchFilter = e.target.value;
-            load().then(() => {
-              const inp = stage.querySelector('#mgr-menu-q');
-              if (inp) {
-                inp.focus();
-                inp.setSelectionRange(inp.value.length, inp.value.length);
-              }
-            });
+            renderItemsTable();
           });
-
-          stage.querySelectorAll('[data-toggle-avail]').forEach((b) =>
-            b.addEventListener('click', async () => {
-              try {
-                await menuService.updateItem(restaurant.restaurant_id, b.dataset.toggleAvail, {
-                  is_available: b.dataset.next === 'true',
-                });
-                showToast('Dish availability updated.', 'success');
-                load();
-              } catch (err) {
-                showToast(err.message, 'danger');
-              }
-            })
-          );
 
           if (!isStaff) {
             stage.querySelector('#btn-add-cat')?.addEventListener('click', () => {
@@ -900,143 +1054,7 @@ export function renderRestaurantMenuPage(root) {
               })
             );
 
-            function openItemModal(existing = null) {
-              const activeCats = categories.filter((c) => c.is_active);
-              openModal({
-                title: existing ? `Edit ${existing.item_name}` : 'Add Menu Item',
-                bodyHtml: `
-                  <form id="item-form" class="flex-col gap-3">
-                    <div class="form-grid">
-                      <div class="form-group">
-                        <label class="form-label" for="mi-name">Item Name <span class="req">*</span></label>
-                        <input id="mi-name" name="item_name" class="input" required value="${escapeHtml(existing?.item_name || '')}" />
-                      </div>
-                      <div class="form-group">
-                        <label class="form-label" for="mi-price">Price (PHP) <span class="req">*</span></label>
-                        <input id="mi-price" name="price" type="number" step="0.01" min="0" class="input tabular-nums" required value="${existing?.price ?? ''}" />
-                      </div>
-                    </div>
-                    <div class="form-group">
-                      <label class="form-label" for="mi-cat">Category</label>
-                      <select id="mi-cat" name="category_id" class="select">
-                        <option value="">— Uncategorized —</option>
-                        ${activeCats
-                          .map(
-                            (c) =>
-                              `<option value="${escapeHtml(c.category_id)}" ${existing?.category_id === c.category_id ? 'selected' : ''}>${escapeHtml(c.category_name)}</option>`
-                          )
-                          .join('')}
-                      </select>
-                    </div>
-                    <div class="form-group">
-                      <label class="form-label" for="mi-desc">Description</label>
-                      <textarea id="mi-desc" name="description" class="textarea">${escapeHtml(existing?.description || '')}</textarea>
-                    </div>
-                    <div class="form-group">
-                      <label class="form-label" for="mi-ing">Ingredients</label>
-                      <input id="mi-ing" name="ingredients" class="input" value="${escapeHtml(existing?.ingredients || '')}" />
-                    </div>
-                    <div id="im-err" aria-live="assertive"></div>
-                    <div class="flex justify-end gap-2">
-                      <button type="button" class="btn btn-secondary" data-modal-close>Cancel</button>
-                      <button type="submit" class="btn btn-primary">${existing ? 'Save Changes' : 'Create Item'}</button>
-                    </div>
-                  </form>
-                `,
-                onMount(el) {
-                  el.querySelectorAll('[data-modal-close]').forEach((x) => x.addEventListener('click', closeModal));
-                  el.querySelector('#item-form').addEventListener('submit', async (e) => {
-                    e.preventDefault();
-                    const fd = new FormData(e.target);
-                    const payload = {
-                      item_name: fd.get('item_name').trim(),
-                      price: Math.round(Number(fd.get('price')) * 100) / 100,
-                      category_id: fd.get('category_id') || null,
-                      description: fd.get('description').trim() || null,
-                      ingredients: fd.get('ingredients').trim() || null,
-                    };
-                    try {
-                      if (existing) {
-                        await menuService.updateItem(restaurant.restaurant_id, existing.menu_item_id, payload);
-                        showToast('Menu item updated.', 'success');
-                      } else {
-                        await menuService.createItem(restaurant.restaurant_id, payload);
-                        showToast('Menu item created.', 'success');
-                      }
-                      closeModal();
-                      load();
-                    } catch (err) {
-                      el.querySelector('#im-err').innerHTML = errorState(err.message);
-                    }
-                  });
-                },
-              });
-            }
-
             stage.querySelector('#btn-add-item')?.addEventListener('click', () => openItemModal(null));
-            stage.querySelectorAll('[data-edit-item]').forEach((b) =>
-              b.addEventListener('click', () => {
-                const it = allItems.find((i) => i.menu_item_id === b.dataset.editItem);
-                if (it) openItemModal(it);
-              })
-            );
-            stage.querySelectorAll('[data-del-item]').forEach((b) =>
-              b.addEventListener('click', async () => {
-                const ok = await confirmDialog({
-                  title: 'Delete Menu Item',
-                  message: 'Soft-delete this menu item? Historical customer order snapshots remain preserved.',
-                  confirmLabel: 'Delete Item',
-                  danger: true,
-                });
-                if (!ok) return;
-                try {
-                  await menuService.deleteItem(restaurant.restaurant_id, b.dataset.delItem);
-                  showToast('Menu item deleted.', 'info');
-                  load();
-                } catch (err) {
-                  showToast(err.message, 'danger');
-                }
-              })
-            );
-            stage.querySelectorAll('[data-img-item]').forEach((b) =>
-              b.addEventListener('click', () => {
-                openModal({
-                  title: `Upload Dish Photo — ${b.dataset.name}`,
-                  size: 'sm',
-                  bodyHtml: `
-                    <form id="mimg-form" class="flex-col gap-3">
-                      <div class="upload-box">
-                        <label class="form-label" for="mimg-file">Dish Photo (PNG, JPG, WEBP) <span class="req">*</span></label>
-                        <input id="mimg-file" type="file" accept="image/png,image/jpeg,image/webp" required />
-                        <div id="mimg-preview" class="flex-col gap-2"></div>
-                      </div>
-                      <div class="flex justify-end gap-2">
-                        <button type="button" class="btn btn-secondary" data-modal-close>Cancel</button>
-                        <button type="submit" class="btn btn-primary">Upload Photo</button>
-                      </div>
-                    </form>
-                  `,
-                  onMount(el) {
-                    const fi = el.querySelector('#mimg-file');
-                    bindFilePreview(fi, el.querySelector('#mimg-preview'));
-                    el.querySelectorAll('[data-modal-close]').forEach((x) => x.addEventListener('click', closeModal));
-                    el.querySelector('#mimg-form').addEventListener('submit', async (e) => {
-                      e.preventDefault();
-                      const file = fi.files?.[0];
-                      if (!file) return;
-                      try {
-                        await menuService.uploadItemImage(restaurant.restaurant_id, b.dataset.imgItem, { file });
-                        showToast('Dish photo uploaded!', 'success');
-                        closeModal();
-                        load();
-                      } catch (err) {
-                        showToast(err.message, 'danger');
-                      }
-                    });
-                  },
-                });
-              })
-            );
           }
         } catch (err) {
           stage.innerHTML = errorState(err.message);
@@ -1049,7 +1067,9 @@ export function renderRestaurantMenuPage(root) {
 
 // 5. Restaurant Online Payment Methods
 export function renderRestaurantPaymentMethodsPage(root) {
-  const prefix = getRolePrefix(store.state.user?.role);
+  const role = store.state.user?.role;
+  const isOwner = role === 'RESTAURANT_OWNER';
+  const prefix = getRolePrefix(role);
   mountRestaurantWorkspace(root, {
     sectionTitle: 'Direct Online Payment Accounts',
     activeRoute: `#/${prefix}/payment-methods`,
@@ -1065,11 +1085,11 @@ export function renderRestaurantPaymentMethodsPage(root) {
             <div class="alert alert-info mb-5 text-sm">
               <span class="alert-icon">${icons.info}</span>
               <div>
-                <strong>Direct Settlement Policy:</strong> Customers transfer online payments directly into the accounts you configure here and upload receipts for your staff to verify. DAPITAN DINE does not hold customer funds.
+                <strong>Direct Settlement &amp; Owner-Only Security Policy:</strong> Customers transfer online payments directly into the accounts configured here. Only the <strong>Restaurant Owner</strong> may add, edit, or disable payout accounts and QR codes.
               </div>
             </div>
 
-            <div class="two-col-layout">
+            <div class="${isOwner ? 'two-col-layout' : ''}">
               <section class="card">
                 <div class="card-header"><h2 class="card-title">Configured Payment Accounts (${methods.length})</h2></div>
                 <div class="card-body">
@@ -1096,9 +1116,13 @@ export function renderRestaurantPaymentMethodsPage(root) {
                                       ? `<div style="width:76px;height:76px;border:1px solid var(--color-border);border-radius:8px;overflow:hidden;background:#fff;">${secureImageTag(pm.qr_url, `${pm.provider_name} QR`)}</div>`
                                       : ''
                                   }
-                                  <button type="button" class="btn btn-secondary btn-sm" data-toggle-pm="${escapeHtml(pm.restaurant_payment_method_id)}" data-next="${!pm.is_active}">
-                                    ${pm.is_active ? 'Disable' : 'Enable'}
-                                  </button>
+                                  ${
+                                    isOwner
+                                      ? `<button type="button" class="btn btn-secondary btn-sm" data-toggle-pm="${escapeHtml(pm.restaurant_payment_method_id)}" data-next="${!pm.is_active}">
+                                          ${pm.is_active ? 'Disable' : 'Enable'}
+                                        </button>`
+                                      : ''
+                                  }
                                 </div>
                               </div>
                             </article>
@@ -1110,7 +1134,9 @@ export function renderRestaurantPaymentMethodsPage(root) {
                 </div>
               </section>
 
-              <section class="card">
+              ${
+                isOwner
+                  ? `<section class="card">
                 <div class="card-header"><h2 class="card-title">Add Payment Account</h2></div>
                 <div class="card-body">
                   <form id="pm-form" class="flex-col gap-3">
@@ -1140,13 +1166,17 @@ export function renderRestaurantPaymentMethodsPage(root) {
                     <button type="submit" class="btn btn-primary mt-1">Add Payment Account</button>
                   </form>
                 </div>
-              </section>
+              </section>`
+                  : ''
+              }
             </div>
           `;
 
           hydrateSecureImages(stage);
           const qrInput = stage.querySelector('#pm-qr-file');
-          bindFilePreview(qrInput, stage.querySelector('#pm-qr-preview'));
+          if (qrInput) {
+            bindFilePreview(qrInput, stage.querySelector('#pm-qr-preview'));
+          }
 
           stage.querySelectorAll('[data-toggle-pm]').forEach((b) =>
             b.addEventListener('click', async () => {
@@ -1164,7 +1194,7 @@ export function renderRestaurantPaymentMethodsPage(root) {
             })
           );
 
-          stage.querySelector('#pm-form').addEventListener('submit', async (e) => {
+          stage.querySelector('#pm-form')?.addEventListener('submit', async (e) => {
             e.preventDefault();
             const fd = new FormData(e.target);
             try {
